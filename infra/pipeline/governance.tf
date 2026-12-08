@@ -301,7 +301,10 @@ resource "aws_lakeformation_opt_in" "leitor_database" {
   }
   resource_data {
     database {
-      name = aws_glue_catalog_database.camada[each.value.camada].name
+      # catalog_id explícito: a AWS devolve o ID da conta; sem ele aqui, o Terraform veria uma
+      # diferença a cada plano e recriaria a inclusão em todo deploy.
+      catalog_id = local.conta
+      name       = aws_glue_catalog_database.camada[each.value.camada].name
     }
   }
   depends_on = [aws_lakeformation_resource.warehouse, aws_lakeformation_permissions.leitor_databases]
@@ -314,6 +317,7 @@ resource "aws_lakeformation_opt_in" "leitor_tabelas" {
   }
   resource_data {
     table {
+      catalog_id    = local.conta # mesmo motivo da inclusão do database
       database_name = aws_glue_catalog_database.camada[each.value.camada].name
       wildcard      = true
     }

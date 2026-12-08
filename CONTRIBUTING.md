@@ -32,13 +32,13 @@ Regras do código:
 
 ## 3. Homologação
 
-O merge na branch `hml` implanta em homologação e valida: os três dias da amostra nos jobs Glue, com o portão de qualidade de cada camada, os números de referência e a linhagem. Um commit de cada vez. Se a validação reprova, a esteira de produção recusa esse conteúdo.
+O merge na branch `hml` implanta em homologação, um commit de cada vez. A esteira entrega código e infraestrutura; ela não executa o pipeline de dados. Quem quer ver a mudança rodando com dados dispara o job alterado em homologação, à mão (`docs/runbook.md`).
 
-Só o que mudou é enviado: o Terraform altera apenas a diferença, e a validação só se repete quando muda algo que ela exercita (Terraform do pipeline, jobs, pacote Python, script de validação ou referência).
+Só o que mudou é enviado: o Terraform altera apenas a diferença. Mudar um script troca esse arquivo e atualiza só esse job.
 
 ## 4. Produção
 
-O merge de `hml` na `main`, feito por quem é responsável pelo ambiente, implanta em produção. Antes de tocar a conta, a esteira confere que o conteúdo da `main` é idêntico ao da `hml` e que a validação de homologação desse commit foi aprovada. O plano fica no log da execução e é exatamente o que é aplicado.
+O merge de `hml` na `main`, feito por quem é responsável pelo ambiente, implanta em produção. Antes de tocar a conta, a esteira confere que o conteúdo da `main` é idêntico ao da `hml` e que o deploy desse commit em homologação terminou com sucesso. O plano fica no log da execução e é exatamente o que é aplicado.
 
 ## Segurança
 

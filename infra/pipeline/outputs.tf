@@ -4,7 +4,7 @@ output "bucket_dados" {
 }
 
 output "bucket_artefatos" {
-  description = "Bucket com os scripts dos jobs, o pacote Python e o registro do conteúdo validado pela esteira."
+  description = "Bucket com os scripts dos jobs e o pacote Python."
   value       = aws_s3_bucket.artefatos.bucket
 }
 

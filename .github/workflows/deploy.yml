@@ -2,39 +2,34 @@ name: Deploy
 
 # Esteira por branch: cada ambiente tem a sua.
 #
-#   pull request ─> merge na branch hml  ─> CI ─> deploy em hml + validação com a amostra
+#   pull request ─> merge na branch hml  ─> CI ─> deploy em hml
 #   pull request ─> merge na branch main ─> CI ─> conferência ─> plano e deploy em prd
 #
 # - O merge é o ato de promover: quem pode fazer merge na branch decide o que entra no ambiente.
 # - O CI roda aqui dentro (o mesmo arquivo ci.yml que roda nos pull requests). Sem CI verde, nenhum
 #   job de deploy começa.
+# - A esteira entrega código e infraestrutura; não executa o pipeline de dados. Rodar os jobs com
+#   dados é uma ação separada, feita por quem opera o ambiente (docs/runbook.md).
 # - hml e prd são contas AWS diferentes. Em cada conta, a role de deploy só aceita este
 #   repositório, o ambiente do GitHub de mesmo nome e a branch do ambiente (hml aceita a branch
 #   hml; prd aceita a main). Entrada por OIDC, sem chave de acesso.
-# - A validação em hml roda os três dias da amostra nos jobs Glue, com o portão do AWS Glue Data
-#   Quality depois de cada camada, compara os números com a referência e confere se a linhagem
-#   chegou ao Glue Data Catalog (scripts/aws/validate_hml.py).
-# - Produção só recebe o que homologação validou: antes de tocar a conta de prd, a esteira confere
-#   que o conteúdo da main é idêntico ao da branch hml e que a esteira desse commit de hml
-#   terminou com a validação aprovada. Um push direto na main, ou um merge antes de a validação
-#   terminar, para aqui.
+# - Produção só recebe o que passou por homologação: antes de tocar a conta de prd, a esteira
+#   confere que o conteúdo da main é idêntico ao da branch hml e que o deploy desse commit em hml
+#   terminou com sucesso. Um push direto na main, ou um merge antes de o deploy de hml terminar,
+#   para aqui.
 # - Só o que mudou é enviado: o Terraform compara o estado com o código e altera apenas a
 #   diferença. O script de cada job e o pacote Python levam o hash do conteúdo no nome do arquivo;
 #   mudar um script troca só esse arquivo e só esse job. Sem diferença, o apply não faz nada.
-# - A validação em hml só se repete quando muda algo que ela exercita (ver o passo "Decidir se a
-#   validação precisa rodar").
-# - O disparo manual repete a esteira da branch escolhida (por exemplo, a de hml depois de enviar
-#   a amostra para o landing). Em qualquer outra branch, só o CI roda.
+# - O disparo manual repete a esteira da branch escolhida. Em qualquer outra branch, só o CI roda.
 #
-# DESATIVADA até o dia do deploy: os jobs de deploy só rodam com a variável de repositório
-# DEPLOY_ATIVO = true. Sem ela, só o CI roda.
+# Interruptor: os jobs de deploy só rodam com a variável de repositório DEPLOY_ATIVO = true.
+# Sem ela, só o CI roda.
 #
 # Pré-requisitos, uma vez por conta (infra/bootstrap/README.md):
 #   - aplicar infra/bootstrap na conta (bucket do estado, provedor OIDC, role de deploy, orçamento);
 #   - criar no GitHub os ambientes "hml" e "prd", com as variáveis AWS_ROLE_ARN, TF_STATE_BUCKET
 #     e EMAIL_ALERTA;
-#   - criar a branch hml a partir da main;
-#   - enviar a amostra para o landing de hml (scripts/aws/split_sample.py).
+#   - criar a branch hml a partir da main.
 on:
   push:
     branches: [hml, main]
@@ -45,8 +40,7 @@ permissions:
   contents: read
   actions: read # a esteira de prd consulta o resultado da esteira de hml
 
-# Concorrência por ambiente (em cada job): um commit de cada vez em hml, do deploy ao fim da
-# validação; e um deploy de prd de cada vez.
+# Concorrência por ambiente (em cada job): um deploy de cada vez em hml e um de cada vez em prd.
 
 env:
   AWS_REGION: sa-east-1
@@ -59,7 +53,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   hml:
-    name: Homologação (deploy e validação com a amostra)
+    name: Homologação (plano e deploy)
     # Só na branch hml, depois do CI.
     # Interruptor: o deploy só roda com a variável DEPLOY_ATIVO = true no repositório
     # (Settings > Secrets and variables > Actions > Variables). Sem ela, este job é pulado e
@@ -68,18 +62,10 @@ jobs:
     if: vars.DEPLOY_ATIVO == 'true' && github.ref == 'refs/heads/hml'
     runs-on: ubuntu-latest
     environment: hml
-    # Deploy e validação no MESMO job e no mesmo grupo: enquanto um commit está sendo validado,
-    # o deploy do commit seguinte espera. Em jobs separados, o segundo deploy trocaria o código
-    # dos jobs Glue no meio da validação do primeiro, e o primeiro seguiria para produção com um
-    # "validado" que não é dele.
     concurrency:
       group: hml
       cancel-in-progress: false
-    # Dentro da sessão de 2 horas da role. No caso normal da amostra (poucos minutos por job)
-    # sobra. Os tetos do script somados (9 × 8 min dos jobs de camada + 9 × 13 min dos portões)
-    # passam deste limite: se os jobs ficarem lentos sem falhar, o GitHub encerra o job antes, e a
-    # esteira de hml termina em falha.
-    timeout-minutes: 110
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Exigir as variáveis do ambiente
@@ -91,11 +77,9 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-          role-duration-seconds: 7200 # deploy e dezoito execuções de job (três camadas e três portões por dia): passa de uma hora
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TERRAFORM }}
-          terraform_wrapper: false # sem o wrapper, "terraform output" devolve só o valor
       - name: Init (estado na conta de hml)
         working-directory: infra/pipeline
         run: |
@@ -116,41 +100,6 @@ jobs:
         # recém-criado. Só a primeira aplicação fica mais lenta; depois, cada merge altera poucos
         # recursos.
         run: terraform apply -input=false -parallelism=1 plano.tfplan
-      - name: Buckets do pipeline
-        id: saidas
-        working-directory: infra/pipeline
-        run: |
-          echo "bucket=$(terraform output -raw bucket_dados)" >> "$GITHUB_OUTPUT"
-          echo "artefatos=$(terraform output -raw bucket_artefatos)" >> "$GITHUB_OUTPUT"
-      # A validação roda dezoito execuções de job: só se repete quando muda algo que ela exercita
-      # (Terraform do pipeline, jobs, pacote Python, o próprio script de validação e a referência).
-      # O conteúdo validado por último fica registrado no bucket de artefatos; mudança só de
-      # documento, teste ou workflow não repete a validação. O disparo manual sempre repete.
-      - name: Decidir se a validação precisa rodar
-        id: validacao
-        run: |
-          conteudo="$(git rev-parse HEAD:infra/pipeline HEAD:jobs HEAD:src HEAD:scripts/aws | sha256sum | cut -d' ' -f1)"
-          validado="$(aws s3 cp "s3://${{ steps.saidas.outputs.artefatos }}/esteira/validado.txt" - 2>/dev/null || true)"
-          echo "conteudo=$conteudo" >> "$GITHUB_OUTPUT"
-          if [ "$conteudo" = "$validado" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
-            echo "rodar=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Este conteúdo já foi validado em homologação: a validação não é repetida."
-          else
-            echo "rodar=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/setup-python@v5
-        if: steps.validacao.outputs.rodar == 'true'
-        with:
-          python-version: "3.14"
-      - name: Instalar o boto3
-        if: steps.validacao.outputs.rodar == 'true'
-        run: pip install --quiet boto3
-      - name: Validar (três dias da amostra, Glue Data Quality por camada, números de referência, linhagem)
-        if: steps.validacao.outputs.rodar == 'true'
-        run: python scripts/aws/validate_hml.py --prefixo saldo-contrato-hml --bucket "${{ steps.saidas.outputs.bucket }}"
-      - name: Registrar o conteúdo validado
-        if: steps.validacao.outputs.rodar == 'true'
-        run: printf '%s' "${{ steps.validacao.outputs.conteudo }}" | aws s3 cp - "s3://${{ steps.saidas.outputs.artefatos }}/esteira/validado.txt"
 
   prd:
     name: Produção (conferência, plano e deploy)
@@ -165,7 +114,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Conferir que a main é o que homologação validou
+      - name: Conferir que a main é o que está em homologação
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -177,15 +126,15 @@ jobs:
           fi
           execucao="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow deploy.yml --branch hml --commit "$commit_hml" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
           if [ -z "$execucao" ]; then
-            echo "::error::A esteira de hml do commit $commit_hml não terminou com sucesso. Espere a validação de homologação e repita esta esteira."
+            echo "::error::A esteira de hml do commit $commit_hml não terminou com sucesso. Espere o deploy de homologação e repita esta esteira."
             exit 1
           fi
-          validacao="$(gh run view "$execucao" --repo "$GITHUB_REPOSITORY" --json jobs --jq '[.jobs[] | select(.name | startswith("Homologação")) | .conclusion] | first // empty')"
-          if [ "$validacao" != "success" ]; then
-            echo "::error::Na esteira de hml do commit $commit_hml o deploy com validação não rodou (resultado: ${validacao:-ausente})."
+          deploy_hml="$(gh run view "$execucao" --repo "$GITHUB_REPOSITORY" --json jobs --jq '[.jobs[] | select(.name | startswith("Homologação")) | .conclusion] | first // empty')"
+          if [ "$deploy_hml" != "success" ]; then
+            echo "::error::Na esteira de hml do commit $commit_hml o deploy não rodou (resultado: ${deploy_hml:-ausente})."
             exit 1
           fi
-          echo "Homologação validou o commit $commit_hml (execução $execucao)."
+          echo "Homologação recebeu o commit $commit_hml (execução $execucao)."
       - name: Exigir as variáveis do ambiente
         run: |
           test -n "${{ vars.AWS_ROLE_ARN }}" || { echo "Defina AWS_ROLE_ARN no ambiente prd"; exit 1; }

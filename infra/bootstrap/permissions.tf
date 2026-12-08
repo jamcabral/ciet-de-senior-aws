@@ -82,9 +82,9 @@ data "aws_iam_policy_document" "deploy_infra" {
     ]
   }
 
-  # Só em homologação: a esteira roda os jobs (inclusive o de qualidade, que é quem pede a
-  # avaliação ao Glue Data Quality) e limpa as tabelas da validação anterior
-  # (scripts/aws/validate_hml.py). Em produção quem roda os jobs é a máquina de estados ou o Airflow.
+  # Só em homologação: rodar os jobs (inclusive o de qualidade, que é quem pede a avaliação ao
+  # Glue Data Quality) e limpar as tabelas da conferência anterior (scripts/aws/validate_hml.py,
+  # rodado à mão; a esteira só implanta e não usa estas permissões). Em produção quem roda os jobs é a máquina de estados ou o Airflow.
   dynamic "statement" {
     for_each = var.ambiente == "hml" ? [1] : []
     content {

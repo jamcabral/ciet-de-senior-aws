@@ -19,7 +19,7 @@ Prepara uma conta AWS para receber o pipeline pela esteira do GitHub. É aplicad
 
 Diferenças entre os ambientes na role de deploy:
 
-- **hml:** pode rodar os jobs (inclusive o de qualidade, que é quem pede a avaliação ao Glue Data Quality), consultar a linhagem das tabelas e apagar as tabelas da validação anterior (é o que `scripts/aws/validate_hml.py` faz).
+- **hml:** pode rodar os jobs (inclusive o de qualidade, que é quem pede a avaliação ao Glue Data Quality), consultar a linhagem das tabelas e apagar as tabelas de uma conferência anterior. A esteira não usa essas permissões (ela só implanta); elas existem para rodar a conferência manual com a role de deploy.
 - **prd:** não roda job, não apaga tabela e tem negado o acesso direto ao conteúdo do bucket de dados.
 
 Limites conhecidos destas permissões:
@@ -105,7 +105,7 @@ Crie a branch `hml` a partir da `main` (`git push origin main:hml`). O merge em 
 
 A esteira vem desativada: os jobs de deploy só rodam se a variável de repositório `DEPLOY_ATIVO` valer `true` (Settings → Secrets and variables → Actions → Variables). Crie a variável depois de configurar os dois ambientes. Para desligar de novo, apague a variável ou troque o valor.
 
-### 6. Enviar a amostra para o landing de hml (uma vez)
+### 6. Enviar a amostra para o landing de hml (uma vez, opcional)
 
 A amostra do desafio é confidencial e não está no repositório. Depois do primeiro deploy em hml (o bucket de dados é criado pela esteira):
 
@@ -120,7 +120,7 @@ docker run --rm -v $HOME/.aws:/root/.aws:ro -e AWS_PROFILE=<perfil da conta de h
   amazon/aws-cli s3 sync /dados s3://<bucket de dados de hml>/landing/
 ```
 
-A primeira execução da esteira falha na validação (o landing ainda está vazio). Depois de enviar a amostra, repita a esteira pelo botão "Run workflow".
+A esteira não depende da amostra: ela só implanta. A amostra serve para rodar os jobs em homologação à mão (`docs/runbook.md`, "Conferir uma mudança em homologação com dados").
 
 ### 7. Linhagem consultável por SQL (uma vez por conta, opcional)
 

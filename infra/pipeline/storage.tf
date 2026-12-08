@@ -164,10 +164,10 @@ resource "aws_s3_bucket_lifecycle_configuration" "dados" {
   # Warehouse em homologação: nada fica guardado. O bucket é versionado, então são três passos:
   # expirar a versão atual, apagar as versões antigas e remover o marcador de exclusão que sobra
   # (o S3 não aceita esse último na mesma regra que tem "days").
-  # É esta regra que apaga de fato: a limpeza da esteira só marca os arquivos como excluídos.
+  # É esta regra que apaga de fato: a limpeza do script de conferência só marca os arquivos como excluídos.
   # Atenção: a expiração apaga arquivos, não a tabela no catálogo. Uma tabela registrada cujos
-  # arquivos expiraram deixa de abrir; por isso a esteira limpa catálogo e pasta antes de cada
-  # validação (scripts/aws/validate_hml.py).
+  # arquivos expiraram deixa de abrir; por isso o script de conferência limpa catálogo e pasta antes de
+  # rodar (scripts/aws/validate_hml.py).
   dynamic "rule" {
     for_each = var.warehouse_expiracao_dias > 0 ? [1] : []
     content {

@@ -290,7 +290,7 @@ Tudo abaixo está no Terraform; nada foi aplicado numa conta.
   - **AWS CloudTrail:** trilha só com os eventos de dados do bucket de dados (quem leu, alterou ou apagou cada objeto), com validação de integridade dos arquivos, gravando num bucket de auditoria próprio que a role de deploy configura mas não lê;
   - **Amazon GuardDuty:** detector com a proteção do S3;
   - achados do Macie e do GuardDuty vão para o tópico de alertas.
-- **Esteira:** entrada do GitHub por OIDC, sem chave de acesso; role de deploy restrita a repositório, ambiente e branch; produção só recebe o que homologação validou (seção 10).
+- **Esteira:** entrada do GitHub por OIDC, sem chave de acesso; role de deploy restrita a repositório, ambiente e branch; produção só recebe o que já está implantado em homologação (seção 10).
 
 Premissas do Terraform: um ambiente por conta AWS, `hml` ou `prd` (os databases não levam o ambiente no nome); Glue 6.1 disponível na região escolhida.
 
@@ -329,9 +329,9 @@ flowchart LR
   PR[Pull request] --> CI[CI: lint, testes, Terraform, DAG,<br/>segredos e análise estática]
   CI -->|merge na branch hml,<br/>CI verde| HML
   subgraph CONTA_HML[Conta de homologação]
-    HML[Deploy<br/>Terraform] -->|mesmo job| VAL[Validação: 3 dias da amostra nos jobs Glue,<br/>portão do Glue Data Quality por camada,<br/>números de referência e linhagem]
+    HML[Plano e deploy<br/>Terraform]
   end
-  VAL -->|merge de hml na main,<br/>CI verde| CONF[Conferência: main idêntica a hml<br/>e validação de hml aprovada]
+  HML -->|merge de hml na main,<br/>CI verde| CONF[Conferência: main idêntica a hml<br/>e deploy de hml concluído]
   CONF --> PLANO
   subgraph CONTA_PRD[Conta de produção]
     PLANO[Plano<br/>Terraform] --> APLICA[Aplica o plano<br/>calculado]
@@ -340,21 +340,21 @@ flowchart LR
 ```
 
 - **Uma conta AWS por ambiente** (`hml` e `prd`), como a AWS recomenda para separar produção de não produção. O mesmo Terraform (`infra/pipeline`) serve aos dois; o que muda está em `envs/<ambiente>/terraform.tfvars`. O estado do Terraform de cada ambiente fica num bucket da própria conta.
-- **O que muda em homologação:** o que os jobs gravam no warehouse expira em 7 dias (não se guarda histórico em hml); o dimensionamento é o da amostra; a segunda etapa da governança (etiqueta de coluna e otimizador) fica desligada. A expiração por ciclo de vida numa pasta de tabelas Iceberg contraria a recomendação da AWS (pode apagar arquivo ainda referenciado); aqui é aceita porque a validação apaga e recria as tabelas a cada execução.
+- **O que muda em homologação:** o que os jobs gravam no warehouse expira em 7 dias (não se guarda histórico em hml); o dimensionamento é o da amostra; a segunda etapa da governança (etiqueta de coluna e otimizador) fica desligada. A expiração por ciclo de vida numa pasta de tabelas Iceberg contraria a recomendação da AWS (pode apagar arquivo ainda referenciado); aqui é aceita porque homologação não guarda histórico: as tabelas são apagadas e recriadas a cada conferência (`scripts/aws/validate_hml.py`).
 - **Base de cada conta** (`infra/bootstrap`, aplicada uma vez por quem administra): bucket do estado, provedor OIDC do GitHub, role de deploy, limite de permissões, configuração do Lake Formation e alerta de orçamento. É aplicada à mão porque a esteira precisa da role e do bucket para existir, e a role não pode criar a si mesma. A role só aceita este repositório, o ambiente do GitHub de mesmo nome e a branch do ambiente (`hml` em homologação, `main` em produção); não existe chave de acesso no GitHub. Toda role que a esteira cria leva um limite de permissões definido na base (sem ele, a esteira poderia criar uma role com mais poder que o dela). A role de deploy não pode assumir as roles que cria. A de produção não roda job, não apaga tabela e tem negado o acesso direto ao conteúdo do bucket de dados. Essas negações evitam acidente, não ataque: a role administra o bucket e o catálogo e implanta o código dos jobs que leem o dado. O controle final sobre o que chega a produção é o merge na `main`, feito por quem responde pelo ambiente, e a conferência da esteira contra homologação.
 - **Esteira** (`.github/workflows/deploy.yml`), com uma branch por ambiente: o push (merge) na branch `hml` implanta em homologação e o push na `main` implanta em produção. Nos dois casos o CI roda antes, dentro da própria esteira; o CI de pull request nunca dispara deploy. O merge é o ato de promover.
-  1. deploy em homologação (branch `hml`);
-  2. validação em homologação, no mesmo job do deploy (um commit de cada vez em hml: se fossem jobs separados, o deploy do commit seguinte trocaria o código no meio da validação do anterior) (`scripts/aws/validate_hml.py`): limpa as tabelas da validação anterior (pela API do Glue e do S3, porque o executor da esteira não tem Spark e as roles dos jobs não podem apagar tabela), roda os três dias da amostra nos jobs Glue, seis execuções por dia (cada camada seguida do portão do Glue Data Quality), compara os números registrados no log dos jobs com a referência (183.952 válidos, 16.046 em quarentena, saldo de −83.299.995,14; 6, 15 e 12 regras aprovadas) e confere que a linhagem das tabelas chegou ao Glue Data Catalog. O Athena não lê Iceberg V3, por isso a conferência é pelo log;
-  3. merge de `hml` na `main`: antes de tocar a conta de produção, a esteira confere que o conteúdo da `main` é idêntico ao da branch `hml` e que a esteira de `hml` desse commit terminou com a validação aprovada. Um push direto na `main`, ou um merge antes de a validação terminar, para aqui;
-  4. plano de produção, que fica no log da execução, e aplicação exatamente desse plano, no mesmo job.
-  O que foi validado é o que vai para produção: mesmo conteúdo, e o pacote dos jobs leva o hash do conteúdo no nome.
+  1. plano e deploy em homologação (branch `hml`), um commit de cada vez;
+  2. merge de `hml` na `main`: antes de tocar a conta de produção, a esteira confere que o conteúdo da `main` é idêntico ao da branch `hml` e que o deploy desse commit em `hml` terminou com sucesso. Um push direto na `main`, ou um merge antes de o deploy de `hml` terminar, para aqui;
+  3. plano de produção, que fica no log da execução, e aplicação exatamente desse plano, no mesmo job.
+  O que foi implantado em homologação é o que vai para produção: mesmo conteúdo, e o pacote dos jobs leva o hash do conteúdo no nome.
+- **A esteira não executa o pipeline de dados.** Ela testa o código (CI) e o implanta; rodar os jobs com dados é outra ação, de quem opera o ambiente. Executar o pipeline a cada merge não escala: o custo cresceria com o volume de dados e com o número de pipelines, e mudar um script faria rodar todos. A correção do código é provada no CI, que roda os testes com Spark e Iceberg nas versões do Glue, sem conta.
 - **Só o que mudou é enviado, nos dois ambientes.** O Terraform compara o estado com o código e altera apenas a diferença. O script de cada job e o pacote Python levam o hash do conteúdo no nome do arquivo: mudar um script troca esse arquivo e atualiza só esse job; os outros jobs, as tabelas e o dado não são tocados. Sem diferença, o apply não faz nada.
-- **A validação em homologação só se repete quando muda algo que ela exercita** (o Terraform do pipeline, os jobs, o pacote Python, o script de validação ou a referência). A esteira guarda no bucket de artefatos a identificação do último conteúdo validado; uma mudança só de documento, teste ou workflow implanta (sem diferença) e não roda de novo as dezoito execuções de job. O disparo manual sempre repete a validação.
+- **Conferência manual em homologação** (`scripts/aws/validate_hml.py`), para quando se quer ver a mudança com dados: limpa as tabelas de homologação (pela API do Glue e do S3), roda os três dias da amostra nos jobs Glue, seis execuções por dia (cada camada seguida do portão do Glue Data Quality), compara os números registrados no log dos jobs com a referência (183.952 válidos, 16.046 em quarentena, saldo de −83.299.995,14; 6, 15 e 12 regras aprovadas) e confere que a linhagem das tabelas chegou ao Glue Data Catalog. O Athena não lê Iceberg V3, por isso a conferência é pelo log. Para uma mudança pontual, basta rodar o job alterado.
 - **Por que uma branch por ambiente e não aprovação na esteira:** a aprovação nativa do GitHub (revisores obrigatórios no ambiente) não existe em repositório privado fora do plano Enterprise. Com uma branch por ambiente, quem aprova é quem faz o merge, e a regra vale em qualquer plano. O custo é manter duas branches iguais; a conferência da esteira impede que elas divirjam no caminho para produção.
-- **Em homologação a limpeza só marca os arquivos como excluídos** (o bucket é versionado); quem apaga de vez é a expiração: a versão atual expira em 7 dias e a versão antiga sai 7 dias depois (um arquivo que ninguém apagou fica, no pior caso, 14 dias).
-- **Quem roda o fechamento na conta:** a máquina de estados do Step Functions (console ou CLI, com `{"dt_processamento": "AAAA-MM-DD"}`) ou a DAG no Airflow local (`make airflow-local AMBIENTE=<ambiente> PERFIL=<perfil>`). As duas fazem a mesma sequência de seis passos e nenhuma tem agendamento. A máquina de estados tem 37 estados e só roda jobs (`startJobRun.sync` e a consulta à nova tentativa); a DAG tem seis tarefas. Em homologação, a esteira roda os três dias da amostra por conta própria.
-- **Disparo manual da esteira:** repete a esteira da branch escolhida, com o CI antes (serve, por exemplo, para a primeira validação em `hml` depois de enviar a amostra).
-- **O que a validação em homologação prova e o que não prova:** prova que o código e a infraestrutura daquele commit funcionam no Glue de verdade, com resultado conhecido. Não exercita o volume nem o histórico de produção.
+- **Em homologação a limpeza do script só marca os arquivos como excluídos** (o bucket é versionado); quem apaga de vez é a expiração: a versão atual expira em 7 dias e a versão antiga sai 7 dias depois (um arquivo que ninguém apagou fica, no pior caso, 14 dias).
+- **Quem roda o fechamento na conta:** a máquina de estados do Step Functions (console ou CLI, com `{"dt_processamento": "AAAA-MM-DD"}`) ou a DAG no Airflow local (`make airflow-local AMBIENTE=<ambiente> PERFIL=<perfil>`). As duas fazem a mesma sequência de seis passos e nenhuma tem agendamento. A máquina de estados tem 37 estados e só roda jobs (`startJobRun.sync` e a consulta à nova tentativa); a DAG tem seis tarefas. A esteira não dispara nenhuma das duas.
+- **Disparo manual da esteira:** repete a esteira da branch escolhida, com o CI antes.
+- **O que a conferência manual prova e o que não prova:** prova que o código e a infraestrutura funcionam no Glue de verdade, com resultado conhecido. Não exercita o volume nem o histórico de produção.
 - **Desenho para o volume de produção, não implementado:** homologação lê produção sem copiar. Os jobs de hml abrem um segundo catálogo apontando para a conta de produção (somente leitura: política do catálogo, do bucket e da chave em produção, restritas às roles dos jobs de hml), leem de lá o arquivo do dia, os ids já publicados e o saldo do dia anterior, e gravam só o dia testado em hml, que expira em 7 dias. Compara-se então a gold de hml com a de produção para o mesmo dia. Evita dobrar o armazenamento (o histórico existe uma vez só) e cria uma dependência de leitura de hml sobre produção. Para dado sensível, o acesso de pessoas a hml fica fechado; a alternativa, se a leitura entre contas for vetada, é exportar um dia com `id_conta` e `id_contrato` pseudonimizados de forma consistente.
 
 ### Trabalho em equipe e escala de pessoas (DataOps)
@@ -363,8 +363,8 @@ O dia a dia de uma mudança, para qualquer pessoa do time (detalhe em `CONTRIBUT
 
 1. Desenvolve e testa na própria máquina, em Docker, com as versões do Glue: não precisa de conta AWS nem disputa ambiente com ninguém.
 2. Abre um pull request: o CI roda lint, testes, validação e testes de plano do Terraform, DAG e análise de segurança. Sem CI verde e sem revisão, não entra na `hml` nem na `main`.
-3. O merge na branch `hml` implanta em homologação e valida com a amostra.
-4. O merge de `hml` na `main` implanta em produção; a esteira recusa conteúdo que homologação não validou.
+3. O merge na branch `hml` implanta em homologação; quem fez a mudança roda à mão o job alterado, se quiser vê-lo com dados.
+4. O merge de `hml` na `main` implanta em produção; a esteira recusa conteúdo que não esteja implantado em homologação.
 
 Ninguém tem chave de acesso: a esteira entra nas contas por OIDC, e as roles que ela cria levam o limite de permissões.
 
@@ -373,7 +373,7 @@ O que este desenho comporta e onde ele para de escalar, com o caminho da AWS par
 | Ponto | Hoje | Com 10 pessoas | Com 100 pessoas ou muitos pipelines |
 |---|---|---|---|
 | Ambiente de desenvolvimento | Docker local, por pessoa | Funciona | Funciona; conta de sandbox por time para o que só existe na AWS (Organizations, *Best practices for a multi-account environment*: separar produção de teste e desenvolvimento em contas) |
-| Homologação | Uma validação por vez, da ordem de uma hora por merge | Fila administrável (merges são agrupados) | Gargalo: validar por pipeline alterado, em paralelo, ou conta de homologação por domínio |
+| Homologação | Um deploy por vez, só do que mudou; a esteira não executa pipeline | Funciona | Funciona para o deploy (o custo não cresce com o volume de dados nem com o número de pipelines); conta de homologação por domínio para isolar os times |
 | Terraform | Um módulo e um estado por ambiente | Funciona | Um estado por pipeline ou domínio, e módulos compartilhados versionados (Prescriptive Guidance, *Best practices for code base structure and organization*) |
 | Nomes no catálogo | Databases `bronze`, `silver`, `gold`, `controle`, um pipeline por conta | Funciona | Colidem com um segundo pipeline na mesma conta: database por domínio, ou conta por domínio de dados |
 | Acesso ao dado | LF-Tags por camada, domínio e classificação | Funciona | É o que escala: novas tabelas herdam as etiquetas; novos perfis recebem por etiqueta, não tabela a tabela |
@@ -397,9 +397,9 @@ As onze áreas de conhecimento do DAMA-DMBOK e quatro práticas transversais, co
 | Documentos e conteúdo | — | Não se aplica: só dado estruturado | Fora do escopo |
 | Dados mestres e de referência | Glue Data Catalog | Domínio COSIF como tabela de referência, validado a cada execução (`silver.cosif_dominio`) | Implantável; vigência (SCD2): desenho |
 | Data warehousing e BI | Redshift, QuickSight | Tabelas gold nos grãos de consumo | Desenho |
-| Metadados | Glue Data Catalog (linhagem, tabelas de sistema) | Linhagem nativa do Glue 6.1 por tabela e coluna, conferida na validação de hml; descrições no catálogo; colunas de linhagem em toda linha | Implantável; glossário de negócio (SageMaker Catalog): desenho |
+| Metadados | Glue Data Catalog (linhagem, tabelas de sistema) | Linhagem nativa do Glue 6.1 por tabela e coluna, conferida pelo script de conferência de hml; descrições no catálogo; colunas de linhagem em toda linha | Implantável; glossário de negócio (SageMaker Catalog): desenho |
 | Qualidade de dados | Glue Data Quality, CloudWatch | Regras e quarentena no job (`quality_rules.py`); portão do Glue Data Quality nas três camadas (`rules/*.dqdl`, `quality_job.py`, `observability.tf`); quarentena na bronze e na silver | Implantável; avaliação por catálogo e detecção de anomalias: desenho |
-| DataOps | GitHub Actions, Terraform | CI (lint, 287 testes, Terraform, DAG), esteira com uma branch por ambiente (hml → validação; main → conferência → prd), testes de plano do Terraform (`.github/workflows`, `infra/*/tests`) | Implantável; esteira desativada por variável até o deploy |
+| DataOps | GitHub Actions, Terraform | CI (lint, 287 testes, Terraform, DAG), esteira com uma branch por ambiente (hml → deploy; main → conferência → deploy em prd), testes de plano do Terraform (`.github/workflows`, `infra/*/tests`) | Implantável; esteira desativada por variável até o deploy |
 | DataSecOps | IAM (OIDC), Macie, CloudTrail, GuardDuty | OIDC sem chave, limite de permissões, gitleaks e Checkov no CI, serviços de detecção (`infra/bootstrap`, `ci.yml`, `security.tf`) | Implantável; serviços de detecção desligados por custo |
 | Monitoramento | CloudWatch, EventBridge, SNS, Budgets | Logs JSON, filtros de métrica, alarmes, painel, alertas, orçamento (`observability.tf`, `monitoring.tf`, `infra/bootstrap/budget.tf`) | Implantável |
 | Testes | — (pytest, `terraform test`, imagem do Airflow) | Unitários e de integração dos jobs, regras DQDL, máquina de estados interpretada, DAG na imagem do Airflow 3.3.1, planos do Terraform | Executados localmente |
@@ -410,7 +410,7 @@ As onze áreas de conhecimento do DAMA-DMBOK e quatro práticas transversais, co
 - Comentários de tabela e coluna do Iceberg aparecendo no Glue Data Catalog.
 - Quanto tempo a linhagem leva para aparecer depois do job, e o conteúdo do nó da tabela.
 - Permissões das roles (são ponto de partida), o registro do Lake Formation com a chave KMS e a leitura governada por um motor que leia V3.
-- Nomes e dimensões das métricas do painel; tempo real dos portões e da validação em homologação (18 execuções de job).
+- Nomes e dimensões das métricas do painel; tempo real dos portões e da conferência manual em homologação (18 execuções de job).
 - Workers Graviton (padrão do Glue 6.1 e mais baratos) ficaram de fora: o provedor AWS do Terraform ainda recusa esses tipos de worker.
 
 Fontes da AWS: Glue Developer Guide, *Getting started with AWS Glue Data Quality for the Data Catalog* (seção *Using preprocessing queries*: avaliação limitada ao dia); whitepaper *Organizing Your AWS Environment Using Multiple Accounts*; whitepaper *Building Data Lakes on AWS*; Well-Architected Analytics Lens (ambientes separados e conjunto de teste conhecido); Well-Architected, pilar de sustentabilidade, SUS04-BP05 (evitar duplicar dado); Prescriptive Guidance, *Best practices for using the Terraform AWS Provider* (estrutura por ambiente, backend por ambiente, OIDC, análise estática) e *Using Apache Iceberg on AWS*; Glue Developer Guide, *AWS Glue Data Quality* (tabelas Iceberg do catálogo, alertas pelo EventBridge), *Data quality monitoring at the catalog and database level*, *Lineage for AWS Glue ETL jobs*, *Querying lineage with the lineage APIs* e *Table optimization prerequisites*; Lake Formation Developer Guide, *Hybrid access mode*, *Hybrid access mode considerations and limitations*, *Requirements for roles used to register locations*, *Registering an encrypted Amazon S3 location* e *Lake Formation tag-based access control*; AWS Big Data Blog, *Read and write Apache Iceberg tables using AWS Lake Formation hybrid access mode*; IAM User Guide, *Permissions boundaries for IAM entities*. O DAMA-DMBOK é referência de mercado, não documentação da AWS.

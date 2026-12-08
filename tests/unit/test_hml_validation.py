@@ -1,4 +1,4 @@
-"""Scripts de apoio da esteira (scripts/aws), testados com clientes AWS simulados: sem Spark e sem AWS."""
+"""Scripts de conferência manual em homologação (scripts/aws), com clientes AWS simulados."""
 
 import importlib.util
 import json

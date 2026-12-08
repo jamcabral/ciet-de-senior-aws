@@ -88,11 +88,17 @@ Sucesso de job não prova que o dado está certo. Além dos portões de qualidad
 
 No painel `saldo-contrato-<ambiente>-fechamento`, olhar todo dia: volume por camada (as três linhas devem andar juntas), fração em quarentena, duração de cada job e regras do Glue Data Quality.
 
-## A validação em homologação reprovou
+## Conferir uma mudança em homologação com dados
 
-A esteira de homologação termina em falha, e a de produção recusa esse conteúdo enquanto a validação não passar. O log do job `hml` da esteira (passo "Validar") diz o que divergiu: um número diferente da referência, uma regra do Glue Data Quality, um job que falhou, um evento que não chegou ao log ou a linhagem que não apareceu no catálogo.
+A esteira não executa o pipeline de dados. Depois do deploy, quem fez a mudança roda à mão só o que alterou:
 
-1. Na primeira execução, o motivo esperado é o landing de homologação vazio: enviar a amostra (`infra/bootstrap/README.md`, passo 6) e repetir a esteira.
+- **Um job:** console do Glue (ou `aws glue start-job-run`), com `--dt_processamento` de um dia que exista no landing de homologação.
+- **Um dia inteiro:** a máquina de estados do Step Functions, com `{"dt_processamento": "AAAA-MM-DD"}`.
+- **Os três dias da amostra, com os números conferidos:** `python scripts/aws/validate_hml.py --prefixo saldo-contrato-hml --bucket <bucket de dados de hml>`, com o perfil da conta de homologação. Apaga as tabelas de homologação, roda dezoito execuções de job e compara o resultado com `scripts/aws/sample_reference.json`. Custa mais que os outros dois: usar quando a mudança afeta as três camadas.
+
+O que o script pode acusar:
+
+1. Origem não encontrada: o landing de homologação está vazio; enviar a amostra (`infra/bootstrap/README.md`, passo 6).
 2. Número diferente da referência: a mudança alterou o resultado. Se era a intenção, atualizar `scripts/aws/sample_reference.json` no mesmo pull request, com o porquê; se não era, é regressão.
 3. Um job interrompido por tempo foi parado pelo script; conferir no console do Glue antes de repetir.
 4. Linhagem ausente: conferir se a role do job tem `glue:PostLineageEvent` e se o job rodou no Glue 6.1; a linhagem pode levar alguns minutos para aparecer (o tempo real não foi medido).
@@ -103,10 +109,10 @@ A esteira de homologação termina em falha, e a de produção recusa esse conte
 
 ## Promoção para produção na esteira
 
-- **A esteira de produção recusou a main.** Há dois motivos, e a mensagem diz qual: o conteúdo da `main` difere do da branch `hml` (a mudança não passou por homologação: levar para `hml` primeiro), ou a esteira de `hml` desse commit ainda não terminou com a validação aprovada (esperar e repetir a esteira da `main` pelo disparo manual).
-- **A validação não rodou depois de um merge em hml.** É o esperado quando a mudança não toca o que a validação exercita (a esteira avisa "Este conteúdo já foi validado"). Para forçar, usar o disparo manual da esteira na branch `hml`.
-- **A branch hml andou depois do merge na main.** A conferência compara com a ponta da `hml`; se ela já recebeu outra mudança, repetir a esteira da `main` falha. Promover a `hml` atual, depois de validada.
-- **Merges em sequência em hml.** Homologação valida um commit de cada vez e guarda só um em espera; um terceiro merge cancela o segundo que esperava. O commit cancelado não é validado sozinho: vai junto no seguinte.
+- **A esteira de produção recusou a main.** Há dois motivos, e a mensagem diz qual: o conteúdo da `main` difere do da branch `hml` (a mudança não passou por homologação: levar para `hml` primeiro), ou o deploy de `hml` desse commit ainda não terminou com sucesso (esperar e repetir a esteira da `main` pelo disparo manual).
+
+- **A branch hml andou depois do merge na main.** A conferência compara com a ponta da `hml`; se ela já recebeu outra mudança, repetir a esteira da `main` falha. Promover a `hml` atual.
+- **Merges em sequência em hml.** Homologação implanta um commit de cada vez e guarda só um em espera; um terceiro merge cancela o segundo que esperava. O commit cancelado não é implantado sozinho: vai junto no seguinte.
 - **Erro de limite de chamadas na máquina de estados.** A consulta de acompanhamento da nova tentativa do Glue não repete em caso de erro da API: a execução falha, sem fechar o dia, e pode deixar um job rodando. Conferir no console do Glue e iniciar outra execução do mesmo dia.
 - **Esteira encerrada por tempo.** Se o job de homologação for encerrado pelo limite de tempo, um job Glue pode ficar rodando; conferir no console do Glue e interromper antes de repetir.
 

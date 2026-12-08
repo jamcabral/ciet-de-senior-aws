@@ -1,4 +1,7 @@
-"""Validação do pipeline em homologação, com a amostra do desafio. Roda na esteira, depois do deploy.
+"""Validação do pipeline em homologação, com a amostra do desafio.
+
+Conferência manual: a esteira de deploy não chama este script (ela só implanta). Quem quer ver os
+três dias da amostra rodando nos jobs Glue, com os números conferidos, roda à mão.
 
 Passos:
 1. Limpa o que a validação anterior deixou: tabelas das quatro camadas no catálogo e a pasta
@@ -18,10 +21,10 @@ Passos:
    cada tabela veio. As tabelas publicadas da silver e da gold têm de aparecer no grafo de
    linhagem com origem registrada.
 
-Qualquer diferença encerra com código 1, e a esteira não segue para produção.
+Qualquer diferença encerra com código 1.
 
-Uso (na esteira): python scripts/aws/validate_hml.py --prefixo saldo-contrato-hml --bucket <bucket de dados>
-As credenciais vêm do ambiente (role de deploy assumida por OIDC). Precisa do boto3.
+Uso: python scripts/aws/validate_hml.py --prefixo saldo-contrato-hml --bucket <bucket de dados>
+As credenciais vêm do ambiente (perfil da conta de homologação). Precisa do boto3.
 """
 
 import argparse
@@ -93,7 +96,7 @@ def executar_job(
     def esperar_o_fim(run_id):
         estado = _esperar(lambda: estado_final(run_id), limite_s, 30, dormir)
         if estado is None:
-            # Não deixa o job rodando: a próxima esteira esbarraria nele (um job por vez).
+            # Não deixa o job rodando: a próxima execução esbarraria nele (um job por vez).
             glue.batch_stop_job_run(JobName=nome, JobRunIds=[run_id])
             minutos = limite_s // 60
             raise ErroDeValidacao(
