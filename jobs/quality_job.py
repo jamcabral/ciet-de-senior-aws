@@ -5,8 +5,9 @@ Roda depois do job de cada camada. Avalia a tabela principal da camada com as re
 qualidade_<camada>. Sem essa etapa, o job seguinte não roda: a silver exige qualidade_bronze, a
 gold exige qualidade_silver, e o dia só está fechado com qualidade_gold.
 
-Na AWS a avaliação é do AWS Glue Data Quality (o job só pede, espera e lê o resultado);
-localmente, do avaliador em saldo_contrato.dqdl.
+Na AWS a avaliação é do AWS Glue Data Quality: com --motor_qualidade transform, pelo transform
+EvaluateDataQuality dentro deste job; com catalogo (o padrão), por uma avaliação que o job pede
+ao serviço e espera. Localmente, a avaliação é a do avaliador em saldo_contrato.dqdl.
 
 Uso local:  python jobs/quality_job.py --dt_processamento 2026-08-20 --camada silver
 No Glue:    os mesmos argumentos, mais --ambiente aws, --warehouse s3://..., --prefixo_regras
@@ -42,7 +43,12 @@ def executar(argv: list[str] | None = None) -> None:
     p = ler_parametros(
         JOB,
         extras=("camada",),
-        opcionais={"prefixo_regras": "", "role_qualidade": "", "workers_avaliacao": "5"},
+        opcionais={
+            "prefixo_regras": "",
+            "role_qualidade": "",
+            "workers_avaliacao": "5",
+            "motor_qualidade": "catalogo",
+        },
         argv=argv,
     )
     dia, camada = p.dt_processamento, p.camada
@@ -52,7 +58,11 @@ def executar(argv: list[str] | None = None) -> None:
     try:
         if camada not in dqdl.CAMADAS:
             raise ValueError(f"--camada deve ser uma de {dqdl.CAMADAS} (veio {camada!r}).")
-        log.info("job_iniciado", ambiente=p.ambiente, camada=camada)
+        if p.motor_qualidade not in ("catalogo", "transform"):
+            raise ValueError(
+                f"--motor_qualidade deve ser catalogo ou transform (veio {p.motor_qualidade!r})."
+            )
+        log.info("job_iniciado", ambiente=p.ambiente, camada=camada, motor=p.motor_qualidade)
         spark = criar_spark(JOB, p.ambiente, p.warehouse)
 
         tabela = nome_tabela(camada, dqdl.TABELA_AVALIADA[camada])
@@ -76,7 +86,11 @@ def executar(argv: list[str] | None = None) -> None:
         # os dias posteriores também deixam de valer até serem refeitos.
         control.invalidar_a_partir_de(spark, dia, ETAPA[camada])
 
-        if p.ambiente == "aws":
+        if p.ambiente == "aws" and p.motor_qualidade == "transform":
+            resultado, alertas = quality_gate.avaliar_no_job(
+                spark, camada, dia, f"{p.prefixo_regras}-{camada}"
+            )
+        elif p.ambiente == "aws":
             resultado, alertas = quality_gate.avaliar_no_glue(
                 cliente_glue(),
                 camada,

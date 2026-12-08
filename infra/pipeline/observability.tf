@@ -322,6 +322,26 @@ resource "aws_cloudwatch_event_rule" "qualidade_reprovada" {
   })
 }
 
+# O mesmo aviso para a avaliação feita pelo transform, dentro do job de qualidade: o evento vem
+# com o job de origem no contexto, e não com o nome de um conjunto de regras registrado.
+resource "aws_cloudwatch_event_rule" "qualidade_reprovada_no_job" {
+  name        = "${local.prefixo}-qualidade-reprovada-no-job"
+  description = "Avaliacao do Glue Data Quality feita dentro do job de qualidade, com regra reprovada"
+  event_pattern = jsonencode({
+    source      = ["aws.glue-dataquality"]
+    detail-type = ["Data Quality Evaluation Results Available"]
+    detail = {
+      context     = { jobName = [aws_glue_job.job["qualidade"].name] }
+      rulesFailed = [{ numeric = [">", 0] }]
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "qualidade_reprovada_no_job" {
+  rule = aws_cloudwatch_event_rule.qualidade_reprovada_no_job.name
+  arn  = aws_sns_topic.alertas.arn
+}
+
 resource "aws_cloudwatch_event_target" "qualidade_reprovada" {
   rule = aws_cloudwatch_event_rule.qualidade_reprovada.name
   arn  = aws_sns_topic.alertas.arn

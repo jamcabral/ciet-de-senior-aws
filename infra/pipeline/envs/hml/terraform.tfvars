@@ -11,6 +11,10 @@ warehouse_expiracao_dias = 7
 # tarifa menor. Produção fica em STANDARD (o padrão), por causa da janela de fechamento.
 classe_de_execucao = "FLEX"
 
+# Portão de qualidade pelo transform do Glue Data Quality, dentro do job (em medição: comparar
+# custo e tempo com o modo catalogo antes de levar a produção).
+motor_qualidade = "transform"
+
 # Dimensionamento: o padrão de variables.tf (amostra do desafio, 2 workers G.1X por job).
 # Para um teste de carga, repetir aqui o bloco "jobs" de envs/prd/terraform.tfvars.
 

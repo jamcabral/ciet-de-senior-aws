@@ -78,7 +78,10 @@ infra/cost-guardrail/    Terraform aplicado uma vez na conta de gerenciamento, �
 scripts/               ferramentas de apoio (não rodam no Glue): smoke.py, sql.py, validate_dag.py
 scripts/aws/           conferência manual em homologação: validate_hml.py, split_sample.py, sample_reference.json
 scripts/generate_synthetic_data.py   gera lançamentos fictícios em volume (320 agências, 80 milhões de contas)
-docker/                imagem local (Spark e Iceberg do Glue 6.1) e o Airflow local
+docker-compose.yml     todos os contêineres do projeto no grupo ciet-aws-de-senior: glue, terraform, dag-test e airflow
+docker/                imagem local (Spark e Iceberg do Glue 6.1) e a pasta de credenciais vazia do Airflow local
+                       (imagem própria: a AWS publica imagem oficial do Glue até a 6.0, com Spark 4.1.1 e
+                       Python 3.13; a do 6.1, com Spark 4.1.3 e Python 3.14, ainda não existe)
 .github/workflows/     ci.yml (lint, testes, Terraform, DAG, segurança) e deploy.yml (branch hml -> homologação; branch main -> produção)
 docs/                  architecture.md, quarantine.md, runbook.md, architecture.drawio (três páginas) e img/
 CONTRIBUTING.md        como uma mudança vai do computador de quem desenvolve até produção

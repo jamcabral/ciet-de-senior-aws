@@ -9,13 +9,19 @@ from saldo_contrato import quality_gate
 
 class GlueSimulado:
     def __init__(self, estados, regras=(("RowCount > 0", "PASS"),), ids=("dqresult-1",)):
-        self.estados, self.regras, self.ids, self.pedido = list(estados), regras, list(ids), None
+        self.estados, self.regras, self.ids = list(estados), regras, list(ids)
+        self.pedido, self.pedidos, self.alerta_em = None, [], "SUCCEEDED"
 
     def start_data_quality_ruleset_evaluation_run(self, **pedido):
+        self.pedidos.append(pedido)
+        if pedido["RulesetNames"][0].endswith("-alerta"):
+            return {"RunId": "dqrun-alerta"}
         self.pedido = pedido
         return {"RunId": "dqrun-1"}
 
     def get_data_quality_ruleset_evaluation_run(self, RunId):
+        if RunId == "dqrun-alerta":
+            return {"Status": self.alerta_em, "ResultIds": ["dqresult-alerta"]}
         estado = self.estados.pop(0) if len(self.estados) > 1 else self.estados[0]
         return {"Status": estado, "ResultIds": self.ids if estado == "SUCCEEDED" else []}
 
@@ -49,7 +55,6 @@ def test_pede_a_avaliacao_da_tabela_da_camada_e_devolve_o_resultado_de_cada_regr
         ["STARTING", "RUNNING", "SUCCEEDED"], regras=(("RowCount > 0", "PASS"), ("IsComplete x", "FAIL"))
     )
     resultado, alertas = _avaliar(glue, "gold")
-    assert alertas == []
     assert glue.pedido == {
         # Só o dia avaliado: o tempo da avaliação não cresce com o histórico da tabela.
         "DataSource": {
@@ -62,7 +67,7 @@ def test_pede_a_avaliacao_da_tabela_da_camada_e_devolve_o_resultado_de_cada_regr
             }
         },
         "Role": "arn:role/qualidade",
-        "RulesetNames": ["saldo-contrato-hml-gold", "saldo-contrato-hml-gold-alerta"],
+        "RulesetNames": ["saldo-contrato-hml-gold"],  # o serviço aceita um conjunto por avaliação
         "NumberOfWorkers": 7,
         "Timeout": quality_gate.PRAZO_MINUTOS,
         "AdditionalRunOptions": {"CloudWatchMetricsEnabled": True},
@@ -111,14 +116,60 @@ def test_tudo_aprovado_nao_levanta():
 
 def test_alerta_reprovado_vem_separado_e_nao_bloqueia():
     """O conjunto <camada>-alerta vai na mesma avaliação; a reprovação dele não reprova a camada."""
-    glue = GlueSimulado(["SUCCEEDED"], ids=("dqresult-1", "dqresult-alerta"))
+    glue = GlueSimulado(["SUCCEEDED"])
     resultado, alertas = _avaliar(glue, "gold")
-    assert glue.pedido["RulesetNames"] == ["saldo-contrato-hml-gold", "saldo-contrato-hml-gold-alerta"]
+    assert [p["RulesetNames"] for p in glue.pedidos] == [
+        ["saldo-contrato-hml-gold"],
+        ["saldo-contrato-hml-gold-alerta"],
+    ]
     assert alertas == [("Rule_1", False, "3 violações")]
     quality_gate.exigir_aprovacao("gold", resultado)
+
+
+def test_avaliacao_de_alerta_que_falha_vira_alerta_e_nao_bloqueia():
+    glue = GlueSimulado(["SUCCEEDED"])
+    glue.alerta_em = "FAILED"
+    resultado, alertas = _avaliar(glue, "gold")
+    quality_gate.exigir_aprovacao("gold", resultado)
+    assert [(nome, aprovada) for nome, aprovada, _ in alertas] == [("saldo-contrato-hml-gold-alerta", False)]
 
 
 def test_camada_sem_alerta_pede_so_o_conjunto_dela():
     glue = GlueSimulado(["SUCCEEDED"])
     _avaliar(glue, "silver")
-    assert glue.pedido["RulesetNames"] == ["saldo-contrato-hml-silver"]
+    assert [p["RulesetNames"] for p in glue.pedidos] == [["saldo-contrato-hml-silver"]]
+
+
+def test_no_job_avalia_o_dia_com_as_regras_do_pacote_e_separa_os_alertas(spark, monkeypatch):
+    """Motor transform: as mesmas regras DQDL, só as linhas do dia, alerta num contexto próprio."""
+    spark.createDataFrame(
+        [("2026-08-20", "a", "a-1"), ("2026-08-20", "a", "a-2"), ("2026-08-21", "b", "b-1")],
+        "dia STRING, id_conta STRING, id_contrato STRING",
+    ).selectExpr("cast(dia as date) as dt_referencia", "id_conta", "id_contrato").createOrReplaceTempView("t")
+    monkeypatch.setattr(quality_gate, "nome_tabela", lambda camada, tabela: "t")
+    chamadas = []
+
+    def transform(do_dia, regras, contexto):
+        chamadas.append((do_dia.count(), regras, contexto))
+        return [("RowCount > 0", contexto.endswith("-alerta") is False, "")]
+
+    resultado, alertas = quality_gate.avaliar_no_job(
+        spark, "gold", date(2026, 8, 20), "saldo-contrato-hml-gold", transform=transform
+    )
+    assert [(linhas, contexto) for linhas, _, contexto in chamadas] == [
+        (2, "saldo-contrato-hml-gold"),
+        (2, "saldo-contrato-hml-gold-alerta"),
+    ]
+    assert chamadas[0][1] == quality_gate.dqdl.ler_regras("gold")
+    assert chamadas[1][1] == quality_gate.dqdl.ler_regras("gold", alerta=True)
+    assert resultado == [("RowCount > 0", True, "")] and alertas == [("RowCount > 0", False, "")]
+
+
+def test_no_job_sem_nenhuma_regra_avaliada_reprova(spark, monkeypatch):
+    spark.createDataFrame([("2026-08-20",)], "dia STRING").selectExpr(
+        "cast(dia as date) as dt_processamento"
+    ).createOrReplaceTempView("t")
+    monkeypatch.setattr(quality_gate, "nome_tabela", lambda camada, tabela: "t")
+    with pytest.raises(quality_gate.QualidadeReprovada, match="nenhuma regra"):
+        quality_gate.avaliar_no_job(spark, "silver", date(2026, 8, 20), "ctx", transform=lambda *a: [])
+

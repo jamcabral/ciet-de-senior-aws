@@ -74,6 +74,7 @@ locals {
       "--prefixo_regras"    = local.prefixo # os conjuntos de regras se chamam <prefixo>-<camada>
       "--role_qualidade"    = aws_iam_role.qualidade.arn
       "--workers_avaliacao" = tostring(var.workers_avaliacao)
+      "--motor_qualidade"   = var.motor_qualidade
     }
   }
 }

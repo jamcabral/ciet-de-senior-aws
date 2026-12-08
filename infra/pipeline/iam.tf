@@ -124,6 +124,29 @@ data "aws_iam_policy_document" "job" {
       resources = ["${local.arn_catalogo}:dataQualityRuleset/*"]
     }
   }
+  # Com o transform (motor_qualidade = transform), é o próprio job que publica o resultado e as
+  # métricas da avaliação no Glue Data Quality.
+  dynamic "statement" {
+    for_each = each.key == "qualidade" ? [1] : []
+    content {
+      sid       = "PublicarOResultadoDaAvaliacao"
+      actions   = ["glue:PublishDataQuality"]
+      resources = ["${local.arn_catalogo}:dataQualityRuleset/*"]
+    }
+  }
+  dynamic "statement" {
+    for_each = each.key == "qualidade" ? [1] : []
+    content {
+      sid       = "MetricasDaAvaliacao"
+      actions   = ["cloudwatch:PutMetricData"]
+      resources = ["*"]
+      condition {
+        test     = "StringEquals"
+        variable = "cloudwatch:namespace"
+        values   = ["Glue Data Quality"]
+      }
+    }
+  }
   dynamic "statement" {
     for_each = each.key == "qualidade" ? [1] : []
     content {

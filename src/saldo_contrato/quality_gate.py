@@ -4,9 +4,16 @@ A avaliação olha só as linhas do dia processado, e não a tabela inteira: o t
 com o histórico. A unicidade de id_transacao contra todos os dias anteriores é garantida pelo
 job da silver; aqui a regra de chave confere o dia.
 
-Na AWS quem avalia é o AWS Glue Data Quality: o job pede a avaliação ao serviço, espera e lê o
-resultado (nota e resultado de cada regra ficam no Glue Data Catalog, e uma reprovação gera
-evento no EventBridge). Fora da AWS, a avaliação é a do avaliador local (dqdl.py).
+Na AWS quem avalia é o AWS Glue Data Quality, de um de dois jeitos (--motor_qualidade):
+
+- ``transform``: o transform EvaluateDataQuality roda dentro deste job, sobre as linhas do dia que
+  o job já leu. É o modo que a AWS indica para pipelines (o dado já está na memória, não há um
+  segundo cluster), e o resultado é publicado no serviço do mesmo jeito.
+- ``catalogo``: o job pede ao serviço uma avaliação da tabela registrada no Glue Data Catalog,
+  espera e lê o resultado. O serviço sobe um cluster próprio e lê a tabela de novo.
+
+Nos dois, a nota e o resultado de cada regra ficam no Glue Data Quality e uma reprovação gera
+evento no EventBridge. Fora da AWS, a avaliação é a do avaliador local (dqdl.py).
 """
 
 import time
@@ -57,29 +64,48 @@ def avaliar_no_glue(
     """Pede ao Glue Data Quality a avaliação do dia na tabela da camada.
 
     Devolve (regras que bloqueiam, regras de alerta), cada uma como (regra, aprovada, detalhe).
-    Nas camadas com alerta, o conjunto ``<regras>-alerta`` vai na mesma avaliação (um pedido, uma
-    cobrança); o serviço devolve um resultado por conjunto, com o nome do conjunto.
-
     ``glue`` é o cliente boto3 do Glue; ``regras`` é o nome do conjunto de regras registrado
     pelo Terraform; ``role`` é a role que o serviço assume para ler a tabela; ``workers`` é o
-    número de workers da avaliação (o padrão do serviço é 5).
-    """
-    avaliacao = glue.start_data_quality_ruleset_evaluation_run(
-        DataSource={
-            "DataQualityGlueTable": {
-                "DatabaseName": camada,
-                "TableName": dqdl.TABELA_AVALIADA[camada],
-                "PreProcessingQuery": consulta_do_dia(camada, dia),
-            }
-        },
-        Role=role,
-        RulesetNames=[regras, *([regras + SUFIXO_ALERTA] if camada in dqdl.CAMADAS_COM_ALERTA else [])],
-        NumberOfWorkers=workers,
-        Timeout=PRAZO_MINUTOS,
-        # Publica no CloudWatch quantas regras passaram e quantas falharam (painel do pipeline).
-        AdditionalRunOptions={"CloudWatchMetricsEnabled": True},
-    )["RunId"]
+    número de workers de cada avaliação (o padrão do serviço é 5).
 
+    O serviço aceita um conjunto de regras por avaliação ("You can only specify up to one
+    ruleset name"). Nas camadas com alerta, o conjunto ``<regras>-alerta`` é uma segunda
+    avaliação, pedida junto com a primeira para as duas rodarem ao mesmo tempo.
+    """
+    conjuntos = [regras, *([regras + SUFIXO_ALERTA] if camada in dqdl.CAMADAS_COM_ALERTA else [])]
+    avaliacoes = [
+        glue.start_data_quality_ruleset_evaluation_run(
+            DataSource={
+                "DataQualityGlueTable": {
+                    "DatabaseName": camada,
+                    "TableName": dqdl.TABELA_AVALIADA[camada],
+                    "PreProcessingQuery": consulta_do_dia(camada, dia),
+                }
+            },
+            Role=role,
+            RulesetNames=[conjunto],
+            NumberOfWorkers=workers,
+            Timeout=PRAZO_MINUTOS,
+            # Publica no CloudWatch quantas regras passaram e quantas falharam (painel do pipeline).
+            AdditionalRunOptions={"CloudWatchMetricsEnabled": True},
+        )["RunId"]
+        for conjunto in conjuntos
+    ]
+    resultado = _esperar_resultado(glue, avaliacoes[0], dormir)
+    if not resultado:
+        raise QualidadeReprovada(
+            f"Avaliação {avaliacoes[0]} do Glue Data Quality não trouxe nenhuma regra."
+        )
+    try:
+        alertas = _esperar_resultado(glue, avaliacoes[1], dormir) if len(avaliacoes) > 1 else []
+    except QualidadeReprovada as erro:
+        # A avaliação de alerta que não termina não bloqueia o dia: vira ela mesma um alerta.
+        alertas = [(conjuntos[1], False, str(erro))]
+    return resultado, alertas
+
+
+def _esperar_resultado(glue, avaliacao: str, dormir) -> Resultado:
+    """Espera a avaliação terminar e devolve (regra, aprovada, detalhe) de cada regra."""
     resposta = {"Status": "STARTING"}
     for _ in range((PRAZO_MINUTOS + 1) * 4):  # consulta a cada 15 s, um minuto além do prazo do serviço
         resposta = glue.get_data_quality_ruleset_evaluation_run(RunId=avaliacao)
@@ -92,17 +118,61 @@ def avaliar_no_glue(
         )
     if not resposta.get("ResultIds"):
         raise QualidadeReprovada(f"Avaliação {avaliacao} do Glue Data Quality terminou sem resultado.")
+    return [
+        # O que não é PASS (FAIL ou ERROR) conta como reprovação.
+        (regra["Name"], regra["Result"] == "PASS", regra.get("Description", ""))
+        for id_resultado in resposta["ResultIds"]
+        for regra in glue.get_data_quality_result(ResultId=id_resultado)["RuleResults"]
+    ]
 
-    resultado, alertas = [], []
-    for id_resultado in resposta["ResultIds"]:
-        do_conjunto = glue.get_data_quality_result(ResultId=id_resultado)
-        # Sem o nome do conjunto, a regra conta como das que bloqueiam (o lado seguro).
-        destino = alertas if do_conjunto.get("RulesetName", "").endswith(SUFIXO_ALERTA) else resultado
-        for regra in do_conjunto["RuleResults"]:
-            # O que não é PASS (FAIL ou ERROR) conta como reprovação.
-            destino.append((regra["Name"], regra["Result"] == "PASS", regra.get("Description", "")))
+
+def _avaliar_com_o_transform(do_dia, regras: str, contexto: str) -> Resultado:
+    """Chama o transform EvaluateDataQuality do Glue. Só existe dentro de um job Glue."""
+    from awsglue.context import GlueContext
+    from awsglue.dynamicframe import DynamicFrame
+    from awsgluedq.transforms import EvaluateDataQuality
+
+    quadro = DynamicFrame.fromDF(do_dia, GlueContext(do_dia.sparkSession.sparkContext), "do_dia")
+    avaliado = EvaluateDataQuality.apply(
+        frame=quadro,
+        ruleset=regras,
+        publishing_options={
+            # Nome sob o qual o resultado e as métricas aparecem no Glue Data Quality e no CloudWatch.
+            "dataQualityEvaluationContext": contexto,
+            "enableDataQualityCloudWatchMetrics": True,
+            "enableDataQualityResultsPublishing": True,
+        },
+    )
+    return [
+        (linha["Rule"], linha["Outcome"] == "Passed", linha["FailureReason"] or "")
+        for linha in avaliado.toDF().collect()
+    ]
+
+
+def avaliar_no_job(
+    spark: SparkSession, camada: str, dia: date, contexto: str, transform=_avaliar_com_o_transform
+) -> tuple[Resultado, Resultado]:
+    """Avalia o dia dentro do próprio job, com o transform do Glue Data Quality.
+
+    Devolve (regras que bloqueiam, regras de alerta). As regras são os mesmos arquivos DQDL do
+    pacote. ``contexto`` é o nome do conjunto da camada; o das regras de alerta leva o sufixo
+    ``-alerta``. As linhas do dia ficam em cache entre as duas avaliações.
+    """
+    tabela = spark.table(nome_tabela(camada, dqdl.TABELA_AVALIADA[camada]))
+    do_dia = tabela.filter(f"{dqdl.COLUNA_DO_DIA[camada]} = DATE'{dia}'")
+    com_alerta = camada in dqdl.CAMADAS_COM_ALERTA
+    if com_alerta:
+        do_dia = do_dia.persist()
+    try:
+        resultado = transform(do_dia, dqdl.ler_regras(camada), contexto)
+        alertas = []
+        if com_alerta:
+            alertas = transform(do_dia, dqdl.ler_regras(camada, alerta=True), contexto + SUFIXO_ALERTA)
+    finally:
+        if com_alerta:
+            do_dia.unpersist()
     if not resultado:
-        raise QualidadeReprovada(f"Avaliação {avaliacao} do Glue Data Quality não trouxe nenhuma regra.")
+        raise QualidadeReprovada(f"A avaliação da {camada} no job não trouxe nenhuma regra.")
     return resultado, alertas
 
 

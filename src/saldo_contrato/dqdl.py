@@ -41,7 +41,7 @@ _REGRA = re.compile(
 
 
 # Camadas que têm, além das regras que bloqueiam, regras de alerta (rules/<camada>_alerta.dqdl):
-# são avaliadas na mesma execução, e uma reprovação avisa mas não impede o fechamento do dia.
+# são avaliadas pelo mesmo job de qualidade, e uma reprovação avisa mas não impede o fechamento do dia.
 #
 # Gold, contratos por conta (o enunciado espera de 3 a 5 em média):
 # - conta fora da curva: mais contratos que Q3 + 1,5 x (Q3 - Q1), a cerca de Tukey, calculada

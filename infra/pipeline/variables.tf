@@ -84,6 +84,17 @@ variable "workers_avaliacao" {
   }
 }
 
+variable "motor_qualidade" {
+  description = "Como o portão chama o Glue Data Quality. transform: o transform EvaluateDataQuality roda dentro do job de qualidade, sobre o dia já lido (o modo que a AWS indica para pipelines; sem segundo cluster). catalogo: o job pede ao serviço uma avaliação da tabela do Data Catalog e espera (o serviço sobe um cluster próprio)."
+  type        = string
+  default     = "catalogo"
+
+  validation {
+    condition     = contains(["catalogo", "transform"], var.motor_qualidade)
+    error_message = "motor_qualidade deve ser catalogo ou transform."
+  }
+}
+
 variable "formato_origem" {
   description = "Formato do arquivo de origem no landing: csv (amostra do desafio) ou parquet (o do contrato de dados)."
   type        = string

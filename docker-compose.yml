@@ -1,0 +1,85 @@
+# Todos os contêineres do projeto, num grupo só: ciet-aws-de-senior.
+#
+# No Docker Desktop (e em "docker compose ls"), tudo o que o projeto sobe aparece sob este nome:
+# a imagem local do Glue, o Terraform, o Airflow local e a validação da DAG. O Makefile usa estes
+# serviços; não é preciso chamar o Compose à mão.
+#
+#   glue       Spark 4.1.3 + Python 3.14 + Iceberg 1.11.0, as versões do AWS Glue 6.1. Imagem
+#              própria (docker/Dockerfile): a AWS publica imagem oficial do Glue até a 6.0.
+#              Roda os jobs, os testes e o lint.                          make test, make demo...
+#   terraform  Terraform 1.11: formatação, validação e testes de plano.    make tf-validate, tf-test
+#   dag-test   Valida a DAG na imagem do Airflow, sem subir o Airflow.     make dag-test
+#   airflow    Airflow local com a MESMA DAG que rodaria no Amazon MWAA.   make airflow-local
+#
+# Os três primeiros são ferramentas: rodam um comando e saem ("docker compose run --rm"), e por
+# isso ficam num perfil; "docker compose up" sobe só o Airflow.
+name: ciet-aws-de-senior
+
+services:
+  glue:
+    profiles: ["ferramentas"]
+    image: ciet-aws-de-senior-glue:6.1 # as versões do AWS Glue 6.1
+    build:
+      context: docker
+      dockerfile: Dockerfile
+    working_dir: /workspace
+    environment:
+      # Pasta das tabelas Iceberg dentro do contêiner (make <alvo> WAREHOUSE=/tmp/wh para descartável).
+      SALDO_WAREHOUSE: ${WAREHOUSE:-/workspace/.warehouse}
+    volumes:
+      - .:/workspace
+
+  terraform:
+    profiles: ["ferramentas"]
+    image: hashicorp/terraform:1.11
+    working_dir: /workspace/infra/pipeline
+    volumes:
+      - .:/workspace
+
+  dag-test:
+    profiles: ["ferramentas"]
+    image: apache/airflow:3.3.1-python3.12
+    entrypoint: python
+    command: scripts/validate_dag.py
+    working_dir: /repo
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      SALDO_AMBIENTE_AWS: dev
+      SALDO_AGENDAMENTO: "0 22 * * *"
+    volumes:
+      - .:/repo
+
+  # Airflow local: mostra a orquestração como ela ficaria no MWAA, sem pagar pelo ambiente. O
+  # Airflow roda aqui; os jobs e a avaliação de qualidade rodam na AWS (Glue e Glue Data Quality),
+  # na conta do perfil informado. É a versão 3.3.1, a mais recente do Apache Airflow e do MWAA
+  # (MWAA User Guide, "Apache Airflow versions").
+  #
+  # Não é a imagem do MWAA: para um ambiente local idêntico ao do serviço, a AWS mantém o projeto
+  # aws-mwaa-docker-images (MWAA User Guide, "Testing DAGs using the Amazon MWAA CLI utility").
+  #
+  # Uso (na raiz do repositório):
+  #   make airflow-local AMBIENTE=hml PERFIL=<perfil da AWS da conta>   # http://localhost:8089
+  #   (porta 8089 de propósito: a 8080 é a porta padrão do Airflow e costuma estar ocupada por
+  #   outro projeto da máquina; para trocar: PORTA=<outra>)
+  #   make airflow-local-parar
+  # A DAG não tem agendamento aqui (a variável SALDO_AGENDAMENTO não é definida) e nasce pausada:
+  # nada roda sozinho. Disparo manual, com o dia: {"dt_processamento": "2026-08-20"}
+  airflow:
+    image: apache/airflow:3.3.1-python3.12
+    command: standalone # banco, agendador e interface num contêiner só: suficiente para demonstração
+    ports:
+      - "127.0.0.1:${PORTA:-8089}:8080" # só nesta máquina; outra porta: make airflow-local PORTA=<porta>
+    environment:
+      SALDO_AMBIENTE_AWS: ${AMBIENTE:-hml} # a DAG monta os nomes dos jobs com o ambiente
+      AWS_PROFILE: ${PERFIL:-default}
+      AWS_DEFAULT_REGION: sa-east-1
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+      # Diferenças para o MWAA: aqui a credencial é a do perfil (lá, a role de execução do
+      # ambiente), com executor sequencial e banco SQLite.
+      # Credenciais temporárias do perfil, só leitura (um login por SSO que expire tem de ser
+      # renovado fora do contêiner). Sem PASTA_AWS, monta uma pasta vazia: o Airflow sobe e
+      # carrega a DAG, mas as tarefas falham por falta de credencial.
+      - ${PASTA_AWS:-./docker/airflow/sem-credenciais}:/home/airflow/.aws:ro

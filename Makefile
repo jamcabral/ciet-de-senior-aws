@@ -1,7 +1,9 @@
-IMAGEM := saldo-contrato:local
+# Todos os contêineres do projeto ficam no grupo ciet-aws-de-senior (docker-compose.yml, na raiz).
+# -T: sem terminal, para funcionar também no CI e com a saída redirecionada.
+COMPOSE := docker compose
 # Pasta das tabelas Iceberg dentro do contêiner. Para um ambiente descartável: make smoke WAREHOUSE=/tmp/wh
 WAREHOUSE ?= /workspace/.warehouse
-RODAR  := docker run --rm -v "$(CURDIR)":/workspace -w /workspace -e SALDO_WAREHOUSE=$(WAREHOUSE) $(IMAGEM)
+RODAR  := $(COMPOSE) run --rm -T -e SALDO_WAREHOUSE=$(WAREHOUSE) glue
 
 DADOS  := data-engineer-senior-aws/desafio_tecnico_candidato/dados
 ORIGEM ?= $(DADOS)/fin_contabilidade_saldo_contrato.csv
@@ -61,7 +63,7 @@ sql: ## Consulta as tabelas: make sql Q="SELECT ..."
 
 
 build: ## Constrói a imagem (Spark 4.1.3 + Iceberg 1.11.0, como no Glue 6.1)
-	docker build -t $(IMAGEM) -f docker/Dockerfile docker
+	$(COMPOSE) build glue
 
 smoke: ## Cria uma tabela Iceberg V3 e confere o format-version
 	$(RODAR) python scripts/smoke.py
@@ -73,7 +75,7 @@ lint: ## Checagem estática
 	$(RODAR) ruff check .
 
 shell: ## Terminal dentro do contêiner
-	docker run --rm -it -v "$(CURDIR)":/workspace -w /workspace -e SALDO_WAREHOUSE=$(WAREHOUSE) $(IMAGEM) bash
+	$(COMPOSE) run --rm -e SALDO_WAREHOUSE=$(WAREHOUSE) glue bash
 
 clean: ## Apaga o warehouse (o padrão ou o informado em WAREHOUSE)
 	@case "$(WAREHOUSE)" in \
@@ -82,13 +84,9 @@ clean: ## Apaga o warehouse (o padrão ou o informado em WAREHOUSE)
 	  *) echo "clean só apaga pastas /workspace/.warehouse*; recebido: '$(WAREHOUSE)'"; exit 1 ;; \
 	esac
 
-# A versão mais recente do Airflow disponível no Amazon MWAA (3.3.1, Python 3.12).
-IMAGEM_AIRFLOW := apache/airflow:3.3.1-python3.12
-
-TERRAFORM := docker run --rm -v "$(CURDIR)":/workspace -w /workspace/infra/pipeline hashicorp/terraform:1.11
-
-TERRAFORM_BASE := docker run --rm -v "$(CURDIR)":/workspace -w /workspace/infra/bootstrap hashicorp/terraform:1.11
-TERRAFORM_FREIO := docker run --rm -v "$(CURDIR)":/workspace -w /workspace/infra/cost-guardrail hashicorp/terraform:1.11
+TERRAFORM       := $(COMPOSE) run --rm -T -w /workspace/infra/pipeline terraform
+TERRAFORM_BASE  := $(COMPOSE) run --rm -T -w /workspace/infra/bootstrap terraform
+TERRAFORM_FREIO := $(COMPOSE) run --rm -T -w /workspace/infra/cost-guardrail terraform
 
 tf-fmt: ## Formata o Terraform
 	$(TERRAFORM) fmt -recursive ..
@@ -114,19 +112,17 @@ tf-test: ## Testes do Terraform (só plano, sem conta AWS): diferenças entre hm
 	$(TERRAFORM_FREIO) test
 
 dag-test: ## Valida a DAG na imagem oficial do Airflow (sem ambiente MWAA)
-	docker run --rm -v "$(CURDIR)":/repo -w /repo -e AIRFLOW__CORE__LOAD_EXAMPLES=False -e SALDO_AMBIENTE_AWS=dev -e SALDO_AGENDAMENTO="0 22 * * *" \
-	  --entrypoint python $(IMAGEM_AIRFLOW) scripts/validate_dag.py
+	$(COMPOSE) run --rm -T dag-test
 
-COMPOSE_AIRFLOW := docker compose -f docker/airflow/docker-compose.yml
 # Só monta ~/.aws se existir (o Docker criaria a pasta se ela não existisse).
 PASTA_AWS := $(if $(wildcard $(HOME)/.aws),$(HOME)/.aws,)
 
-airflow-local: ## Airflow local com a DAG do MWAA: make airflow-local AMBIENTE=hml PERFIL=<perfil da AWS> [PORTA=8081]
-	AMBIENTE=$(or $(AMBIENTE),hml) PERFIL=$(or $(PERFIL),default) PORTA=$(or $(PORTA),8080) $(if $(PASTA_AWS),PASTA_AWS=$(PASTA_AWS)) $(COMPOSE_AIRFLOW) up -d
-	@echo "Interface em http://localhost:$(or $(PORTA),8080) (usuário admin; a senha aparece em: make airflow-local-senha)"
+airflow-local: ## Airflow local com a DAG do MWAA: make airflow-local AMBIENTE=hml PERFIL=<perfil da AWS> [PORTA=8089]
+	AMBIENTE=$(or $(AMBIENTE),hml) PERFIL=$(or $(PERFIL),default) PORTA=$(or $(PORTA),8089) $(if $(PASTA_AWS),PASTA_AWS=$(PASTA_AWS)) $(COMPOSE) up -d airflow
+	@echo "Interface em http://localhost:$(or $(PORTA),8089) (usuário admin; a senha aparece em: make airflow-local-senha)"
 
 airflow-local-senha: ## Mostra a senha do usuário admin do Airflow local
-	@$(COMPOSE_AIRFLOW) exec airflow cat /opt/airflow/simple_auth_manager_passwords.json.generated; echo
+	@$(COMPOSE) exec airflow cat /opt/airflow/simple_auth_manager_passwords.json.generated; echo
 
 airflow-local-parar: ## Derruba o Airflow local
-	$(COMPOSE_AIRFLOW) down -v
+	$(COMPOSE) down -v
