@@ -111,7 +111,11 @@ jobs:
           -var "email_alerta=${{ vars.EMAIL_ALERTA }}" -out plano.tfplan
       - name: Aplicar
         working-directory: infra/pipeline
-        run: terraform apply -input=false plano.tfplan
+        # Um recurso de cada vez: o Lake Formation recusa inclusões (opt-in) feitas ao mesmo tempo
+        # ("ConcurrentModificationException") e leva alguns segundos para enxergar um database
+        # recém-criado. Só a primeira aplicação fica mais lenta; depois, cada merge altera poucos
+        # recursos.
+        run: terraform apply -input=false -parallelism=1 plano.tfplan
       - name: Buckets do pipeline
         id: saidas
         working-directory: infra/pipeline
@@ -209,4 +213,5 @@ jobs:
           -var "email_alerta=${{ vars.EMAIL_ALERTA }}" -out plano.tfplan
       - name: Aplicar exatamente o plano calculado
         working-directory: infra/pipeline
-        run: terraform apply -input=false plano.tfplan
+        # Um recurso de cada vez, pelo mesmo motivo do job de homologação (Lake Formation).
+        run: terraform apply -input=false -parallelism=1 plano.tfplan

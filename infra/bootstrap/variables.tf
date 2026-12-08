@@ -23,7 +23,7 @@ variable "conta_id" {
 }
 
 variable "repositorio_github" {
-  description = "Repositório que pode implantar, no formato dono/nome."
+  description = "Repositório que pode implantar, como o GitHub o identifica no token: dono/nome ou, com a identificação imutável ativa, dono@id/nome@id (README.md, passo 1)."
   type        = string
   nullable    = false
 

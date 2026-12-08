@@ -97,6 +97,10 @@ A esteira de homologação termina em falha, e a de produção recusa esse conte
 3. Um job interrompido por tempo foi parado pelo script; conferir no console do Glue antes de repetir.
 4. Linhagem ausente: conferir se a role do job tem `glue:PostLineageEvent` e se o job rodou no Glue 6.1; a linhagem pode levar alguns minutos para aparecer (o tempo real não foi medido).
 
+## O deploy da esteira falhou no Lake Formation
+
+`ConcurrentModificationException` ou `Database ... not found` ao criar uma inclusão (opt-in): o Lake Formation recusa inclusões simultâneas e demora alguns segundos para enxergar um database novo. A esteira já aplica um recurso de cada vez por isso. Se ainda acontecer, repetir a esteira: o Terraform continua de onde parou, sem refazer o que já existe.
+
 ## Promoção para produção na esteira
 
 - **A esteira de produção recusou a main.** Há dois motivos, e a mensagem diz qual: o conteúdo da `main` difere do da branch `hml` (a mudança não passou por homologação: levar para `hml` primeiro), ou a esteira de `hml` desse commit ainda não terminou com a validação aprovada (esperar e repetir a esteira da `main` pelo disparo manual).

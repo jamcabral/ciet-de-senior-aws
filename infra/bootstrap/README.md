@@ -54,6 +54,8 @@ $TF apply base.tfplan
 
 O Terraform recusa aplicar se o perfil não for o da conta informada em `conta_id`.
 
+`repositorio_github` tem de ser exatamente como o GitHub identifica o repositório no token, porque a role compara o texto inteiro. Confira antes com `gh api repos/<dono>/<repositório>/actions/oidc/customization/sub`: se a resposta trouxer `use_immutable_subject: true`, use o que vem em `sub_claim_prefix` sem o `repo:` inicial (formato `dono@<id>/repositório@<id>`); caso contrário, `dono/repositório`. Se o repositório for renomeado, reaplique a base com o valor novo. Uma tentativa recusada aparece no CloudTrail da conta (evento `AssumeRoleWithWebIdentity`), com a identificação que o token trazia.
+
 `branch_de_deploy` é a branch que implanta no ambiente: `hml` na conta de homologação e `main` (o padrão) na de produção.
 
 Se a conta já tiver o provedor OIDC do GitHub (só pode haver um por conta), acrescente `-var criar_provedor_oidc=false`.
