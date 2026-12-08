@@ -81,10 +81,15 @@ locals {
   tabelas_do_pipeline = [
     "bronze.lancamento_raw", "bronze.lancamento_rejeitado",
     "silver.lancamento", "silver.lancamento_quarentena", "silver.dq_metricas", "silver.cosif_dominio",
+    # Tabelas de ids da unicidade global: a de apoio é regravada inteira a cada execução (sem
+    # expirar snapshots, cada dia deixaria uma cópia dos ids presa para sempre).
+    "silver.id_publicado", "silver.id_candidato",
     "gold.saldo_contrato_diario", "gold.saldo_conta_diario", "gold.classificacao_cosif", "gold.reconciliacao_agencia",
     "controle.fechamento_diario",
   ]
-  tabelas_compactadas = ["bronze.lancamento_raw", "silver.lancamento", "gold.saldo_contrato_diario", "controle.fechamento_diario"]
+  # silver.id_publicado ganha um arquivo por balde por dia: sem compactar, o cruzamento balde a
+  # balde abriria todos eles, todo dia.
+  tabelas_compactadas = ["bronze.lancamento_raw", "silver.lancamento", "silver.id_publicado", "gold.saldo_contrato_diario", "controle.fechamento_diario"]
   tabelas_otimizadas = var.habilitar_lake_formation && var.tabelas_criadas ? {
     for par in concat(
       tolist(setproduct(local.tabelas_do_pipeline, ["retention", "orphan_file_deletion"])),

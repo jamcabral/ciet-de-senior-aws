@@ -11,20 +11,20 @@ make sql Q="SELECT * FROM glue_catalog.controle.fechamento_diario ORDER BY dt_re
 | O que aparece para o dia | Significado |
 |---|---|
 | As cinco etapas, até `qualidade_gold` | Dia **fechado**: publicado para consumo |
-| Até `gold`, sem `qualidade_gold` | Gold gravada, mas ainda não avaliada ou reprovada: o dia **não** está fechado |
+| Até `gold`, sem `qualidade_gold` | Gold gravada, mas reprovada no portão (ou o job caiu entre gravar e avaliar): o dia **não** está fechado |
 | Até `qualidade_silver` | Silver pronta e aprovada; a gold não rodou ou falhou |
-| Até `silver`, sem `qualidade_silver` | Silver gravada, mas ainda não avaliada ou reprovada: a gold não roda |
+| Até `silver`, sem `qualidade_silver` | Silver gravada, mas reprovada no portão (ou o job caiu entre gravar e avaliar): a gold não roda |
 | Só `qualidade_bronze` | Bronze ingerida e aprovada; a silver não rodou, falhou ou foi bloqueada |
-| Nenhuma linha | Nada rodou, a bronze não foi avaliada, ou o dia foi invalidado por reprocessamento de um dia anterior |
+| Nenhuma linha | Nada rodou, a bronze foi reprovada no portão, ou o dia foi invalidado por reprocessamento de um dia anterior |
 
 A sequência de um dia é sempre: bronze → silver → gold. Cada job termina no portão de qualidade da sua camada e grava a etapa `qualidade_<camada>`.
 
-Na AWS, a mesma consulta roda num job Spark ou no Redshift (o Athena não lê Iceberg V3).
+Na AWS, a mesma consulta roda no notebook Spark do Glue (`notebooks/consumption.ipynb`) ou no Redshift (o motor atual do Athena não lê Iceberg V3).
 
 ## O job falhou. E agora?
 
 1. **Leia o motivo.** O log tem um evento `job_falhou` com o campo `motivo`. No CloudWatch Logs Insights, no grupo `/aws-glue/jobs/saldo-contrato-<ambiente>/output`: `filter evento = "job_falhou" | fields ts, job, dt_processamento, motivo`.
-2. **O Glue já tentou de novo** uma vez nos jobs das camadas (`max_retries = 1`; a DAG não repete, só acompanha as duas tentativas). O job de qualidade não tem nova tentativa: regra reprovada não melhora rodando de novo. O alerta do EventBridge chega a cada tentativa que falha.
+2. **O Glue já tentou de novo** uma vez (`max_retries = 1`; a DAG não repete, só acompanha as duas tentativas). Isso vale também para regra de qualidade reprovada, porque o portão roda dentro do job da camada: a falha só é definitiva depois da segunda execução. O alerta do EventBridge chega a cada tentativa que falha.
 3. **Classifique:**
 
 | Motivo | Causa | Ação |
@@ -32,10 +32,10 @@ Na AWS, a mesma consulta roda num job Spark ou no Redshift (o Athena não lê Ic
 | `Arquivo de origem com cabeçalho fora do contrato` | O arquivo não é o dataset esperado | Acionar a origem para reenviar; reexecutar a bronze |
 | `... linhas (...) sem a estrutura do contrato ..., acima do limite de ...` | Layout trocado ou delimitador quebrado na origem: linhas com número de colunas diferente de 12 acima do limite (15%) | Acionar a origem para reenviar; reexecutar a bronze. Abaixo do limite não há falha: as linhas ficam em `bronze.lancamento_rejeitado` |
 | `Origem não encontrada` (na bronze) | O arquivo do dia não chegou: na AWS o landing é uma pasta por dia, e a pasta não existe | Conferir o landing; reexecutar quando o arquivo chegar |
-| `A bronze de ... não tem a avaliação de qualidade aprovada` (na silver) ou `A silver de ... não tem a avaliação de qualidade aprovada` (na gold) | O portão da camada anterior não foi aprovado, ou foi reaberto por um reprocessamento | Rodar o job de qualidade da camada indicada; se ele reprovar, ver "qualidade reprovada" |
-| `Qualidade da <camada> reprovada em N regra(s): ...` (no job de qualidade) | A tabela da camada não passou nas regras do Glue Data Quality | Ver "qualidade reprovada" |
-| `Avaliação ... do Glue Data Quality terminou em ...` / `terminou sem resultado` | A avaliação não chegou ao fim (permissão, tempo, capacidade) | Corrigir a causa e reexecutar o job de qualidade da camada. O dado não está sob suspeita |
-| `... não tem linhas de ...` / `A etapa ... não está concluída` (no job de qualidade) | O job da camada não rodou para o dia | Rodar o job da camada antes |
+| `A bronze de ... não tem a avaliação de qualidade aprovada` (na silver) ou `A silver de ... não tem a avaliação de qualidade aprovada` (na gold) | O portão da camada anterior não foi aprovado, ou foi reaberto por um reprocessamento | Rodar de novo o job da camada anterior (ele grava e avalia); se só a avaliação falhou e o dado está certo, rodar o job de reavaliação (`<prefixo>-qualidade`) dessa camada |
+| `Qualidade da <camada> reprovada em N regra(s): ...` (no job da camada ou no de reavaliação) | O dia gravado na tabela da camada não passou nas regras do Glue Data Quality | Ver "qualidade reprovada" |
+| `Avaliação ... do Glue Data Quality terminou em ...` / `terminou sem resultado` (só no job de reavaliação, modo `catalogo`) | A avaliação pedida ao serviço não chegou ao fim (permissão, tempo, capacidade) | Corrigir a causa e reexecutar o job de reavaliação da camada. O dado não está sob suspeita |
+| `... não tem linhas de ...` / `A etapa ... não está concluída` (no job de reavaliação) | O job da camada não rodou para o dia | Rodar o job da camada antes |
 | Linhas com `dt_processamento` vazio ou inválido | Não bloqueiam: vão para a quarentena do dia do arquivo (`campo_obrigatorio_ausente` ou `tipo_ou_dominio_invalido`) | Tratar como qualquer quarentena |
 | `Nenhuma linha com dt_processamento = ...` | O arquivo é de outro dia | Conferir o landing |
 | `... em quarentena, acima do limite de ...` | Qualidade do dia fora do normal | Ver "Quarentena acima do limite" |
@@ -54,7 +54,7 @@ Na AWS, a mesma consulta roda num job Spark ou no Redshift (o Athena não lê Ic
 
 - O que os consumidores veem: o **último dia fechado**. O dia em processamento não está marcado como fechado.
 - Cada tabela muda por commit atômico: nenhuma tabela fica com um dia pela metade. Entre tabelas pode haver diferença momentânea, e é por isso que o consumo deve olhar o controle.
-- Tempo para refazer o dia inteiro: da ordem de 45 minutos em produção para os três jobs de camada (estimativa), mais os três portões de qualidade, cujo tempo não foi medido (cada um tem limite de 12 minutos). Às 03:00 ainda cabem duas tentativas completas antes das 06:00 se os tempos ficarem na estimativa; se os jobs forem até o limite de tempo (126 minutos numa passagem), cabe uma só.
+- Tempo para refazer o dia inteiro: da ordem de 45 minutos em produção para os três jobs (estimativa; o portão de qualidade está dentro de cada job e o tempo dele em volume de produção não foi medido). Às 03:00 ainda cabem duas tentativas completas antes das 06:00 se os tempos ficarem na estimativa; se os jobs forem até o limite de tempo (90 minutos numa passagem), cabe uma só.
 - Se o problema for de dado e não houver correção a tempo: a decisão de publicar com ressalva ou atrasar o fechamento é do dono do dado (Squad Contábil), não da engenharia.
 
 ## Quarentena acima do limite
@@ -67,7 +67,7 @@ O job da silver bloqueia e **não grava nada**; os dias já fechados continuam f
 
 ## Chegou o alerta de "qualidade reprovada" (Glue Data Quality)
 
-Este procedimento e o seguinte descrevem peças que nunca rodaram na AWS; os passos no console são os esperados, não os conferidos.
+O portão rodou em homologação com todas as regras aprovadas; uma reprovação de verdade ainda não aconteceu na conta, então os passos no console abaixo são os esperados, não os conferidos.
 
 No fim do job de cada camada, o próprio job avalia o dia com o Glue Data Quality. É um portão: reprovada a bronze, a silver não roda; reprovada a silver, a gold não roda; reprovada a gold, o dia não fecha. Chegam dois avisos: o do serviço (resultado com regra reprovada) e o da falha do job da camada. Como os jobs de camada têm uma nova tentativa no Glue, a falha só é definitiva depois da segunda execução.
 
@@ -94,7 +94,7 @@ A esteira não executa o pipeline de dados. Depois do deploy, quem fez a mudanç
 
 - **Um job:** console do Glue (ou `aws glue start-job-run`), com `--dt_processamento` de um dia que exista no landing de homologação.
 - **Um dia inteiro:** a máquina de estados do Step Functions, com `{"dt_processamento": "AAAA-MM-DD"}`.
-- **Os três dias da amostra, com os números conferidos:** `python scripts/aws/validate_hml.py --prefixo saldo-contrato-hml --bucket <bucket de dados de hml>`, com o perfil da conta de homologação. Apaga as tabelas de homologação, roda dezoito execuções de job e compara o resultado com `scripts/aws/sample_reference.json`. Custa mais que os outros dois: usar quando a mudança afeta as três camadas.
+- **Os três dias da amostra, com os números conferidos** (exige a amostra do desafio no landing; ela é confidencial e não foi enviada à AWS): `python scripts/aws/validate_hml.py --prefixo saldo-contrato-hml --bucket <bucket de dados de hml>`, com o perfil da conta de homologação. Apaga as tabelas de homologação, roda dezoito execuções de job e compara o resultado com `scripts/aws/sample_reference.json`. Custa mais que os outros dois: usar quando a mudança afeta as três camadas.
 
 O que o script pode acusar:
 
@@ -142,9 +142,9 @@ A tarefa roda no Glue e é cobrada por DPU; em tabela Iceberg não há amostrage
 
 ## Premissas de operação
 
-- **Um job por vez.** Não há trava contra execuções simultâneas: a DAG (`max_active_runs=1`) e o job (`max_concurrent_runs = 1`) serializam. Não disparar bronze ou silver de um dia manualmente enquanto a gold desse dia roda, nem o job de uma camada enquanto o job de qualidade dela avalia: o job de qualidade confere, antes de aprovar, se a camada foi regravada durante a avaliação, mas não há transação entre as tabelas e sobra uma janela de segundos.
+- **Um job por vez.** Não há trava contra execuções simultâneas: a DAG (`max_active_runs=1`) e o job (`max_concurrent_runs = 1`) serializam. Não disparar bronze ou silver de um dia manualmente enquanto a gold desse dia roda, nem o job de uma camada enquanto o job de reavaliação dela avalia: o job de reavaliação confere, antes de aprovar, se a camada foi regravada durante a avaliação, mas não há transação entre as tabelas e sobra uma janela de segundos.
 - **Um dia barrado trava os seguintes.** Como a ordem é obrigatória, um dia que não fecha (por exemplo, quarentena acima do limite) impede silver e gold dos dias posteriores até alguém decidir sobre ele.
-- **A bronze não registra etapa no controle.** Se a reingestão de um dia cair entre a gravação dos rejeitados e a da bronze, a tabela fica com a ingestão anterior do dia. O orquestrador para na falha; mas quem disparar o job de qualidade da bronze à mão nesse estado aprova a ingestão anterior. Pelo mesmo motivo, uma bronze refeita enquanto o portão da bronze avalia não é percebida por ele. Depois de uma bronze em falha, reexecute a bronze antes de qualquer outra coisa.
+- **A bronze registra só a etapa de qualidade no controle.** Se a reingestão de um dia cair entre a gravação dos rejeitados e a da bronze, a tabela fica com a ingestão anterior do dia e sem a etapa `qualidade_bronze`: a silver não roda até a bronze ser refeita. Quem disparar o job de reavaliação da bronze à mão nesse estado aprova a ingestão anterior.
 - **Consumo só de dias fechados.** Um dia invalidado mantém os dados antigos nas tabelas até ser refeito; toda consulta de consumo deve fazer o join com `controle.fechamento_diario` (etapa `qualidade_gold`).
 
 ## Reprocessar um dia já fechado
@@ -281,6 +281,6 @@ Portão de qualidade (uma tabela alterada por fora dos jobs é barrada pela aval
 
 ```
 make sql Q="UPDATE glue_catalog.gold.saldo_contrato_diario SET vl_movimento_dia = vl_movimento_dia + 1 WHERE dt_referencia = DATE'2026-08-22'"
-make qualidade CAMADA=gold DIA=2026-08-22     # reprova a regra "movimento = créditos − débitos"; o dia 22 deixa de estar fechado
-make gold DIA=2026-08-22 && make qualidade CAMADA=gold DIA=2026-08-22     # regrava a gold, avalia e fecha de novo
+make qualidade CAMADA=gold DIA=2026-08-22     # reavaliação à mão: reprova a regra "movimento = créditos − débitos"; o dia 22 deixa de estar fechado
+make gold DIA=2026-08-22                      # regrava a gold; o próprio job avalia e fecha de novo
 ```

@@ -80,9 +80,9 @@ locals {
       "--limite_rejeitadas" = var.limite_rejeitadas
     }
     silver = {
-      "--caminho_cosif"         = "${local.landing}/cosif_dominio/"
-      "--limite_quarentena"     = var.limite_quarentena
-      "--janela_unicidade_dias" = var.janela_unicidade_dias
+      "--caminho_cosif"     = "${local.landing}/cosif_dominio/"
+      "--limite_quarentena" = var.limite_quarentena
+      "--baldes_de_id"      = tostring(var.baldes_de_id)
     }
     gold = {}
     # A camada (--camada) é passada a cada execução, junto com o dia.

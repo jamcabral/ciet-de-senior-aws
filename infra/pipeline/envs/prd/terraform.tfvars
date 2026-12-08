@@ -11,10 +11,11 @@ warehouse_expiracao_dias = 0
 # alarme de "nenhum dia fechado em 26 horas" ficaria sempre disparado. Com agendamento, passar a true.
 execucao_diaria = false
 
-# Unicidade global de id_transacao, como o contrato pede: 0 = confere contra todo o histórico.
-# Com anos de histórico, essa leitura cresce todo dia; a evolução para manter a regra global em
-# escala é uma tabela só de ids, com bucket por id_transacao (docs/architecture.md, seção 7).
-janela_unicidade_dias = "0"
+# Unicidade global de id_transacao, como o contrato pede: contra todos os dias anteriores, sem
+# janela. Os ids publicados ficam numa tabela só deles, dividida em baldes pelo id, e o cruzamento
+# com os ids do dia não embaralha o histórico. 512 baldes: ~300 milhões de ids por dia dão cerca
+# de 600 mil ids por balde e por dia (estimativa, a calibrar com teste de carga).
+baldes_de_id = 512
 
 jobs = {
   # 2 passadas em ~47 GB de CSV + shuffle de escrita; sem sort nem cache: G.1X basta.

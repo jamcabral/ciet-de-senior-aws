@@ -43,12 +43,13 @@ def test_cada_job_termina_no_portao_da_sua_camada_e_o_da_gold_fecha_o_dia(spark,
         "job_iniciado",
         "dia_anterior",
         "totais_de_controle",
+        "escritas_concluidas",
         "portao_de_qualidade",
         "alerta_de_qualidade",  # o cenário tem menos de 3 contratos por conta: avisa e não bloqueia
         "dia_fechado",
         "job_concluido",
     ]
-    assert eventos[3]["regras"] == 12 and eventos[3]["regras_reprovadas"] == 0
+    assert eventos[4]["regras"] == 12 and eventos[4]["regras_reprovadas"] == 0
     assert eventos[-1]["regras_de_qualidade"] == 12
 
 

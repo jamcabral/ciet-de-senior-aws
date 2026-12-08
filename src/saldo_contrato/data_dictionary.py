@@ -44,6 +44,14 @@ TABELAS = {
     "gold.reconciliacao_agencia": (
         "Reconciliação por agência em cada dia: total de créditos, de débitos e a " "diferença."
     ),
+    "silver.id_publicado": (
+        "Ids de transação já publicados na silver, por dia, divididos em baldes pelo id: é contra "
+        "esta tabela que a unicidade global de id_transacao é conferida, sem reler o histórico."
+    ),
+    "silver.id_candidato": (
+        "Tabela de apoio, refeita a cada execução da silver: os ids do dia em processamento, "
+        "divididos em baldes como silver.id_publicado, para cruzar as duas balde a balde."
+    ),
     "controle.fechamento_diario": (
         "Etapas concluídas por dia (qualidade_bronze, silver, qualidade_silver, gold, qualidade_gold). "
         "O dia está fechado quando a etapa qualidade_gold está concluída."

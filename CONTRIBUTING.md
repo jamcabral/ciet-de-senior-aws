@@ -4,7 +4,7 @@ O caminho de qualquer mudança, do computador de quem desenvolve até produção
 
 ## 1. Desenvolver e testar na própria máquina
 
-Tudo roda em Docker, com as versões do AWS Glue 6.1. Não é preciso conta AWS.
+Tudo roda em Docker, com as versões do AWS Glue 6.1. Não é preciso conta AWS. Os contêineres do projeto ficam num grupo só, `ciet-aws-de-senior` (`docker-compose.yml`): a imagem local do Glue, o Terraform, a validação da DAG e o Airflow local (porta 8089).
 
 ```
 make build        # uma vez
@@ -19,9 +19,10 @@ make dag-test     # DAG na imagem do Airflow
 Regras do código:
 
 - Regra de negócio fica em função pura em `src/saldo_contrato/` (DataFrame entra, DataFrame sai), com teste. Os scripts em `jobs/` só montam sessão, parâmetros, leitura e escrita.
-- Regra de qualidade nova entra no arquivo DQDL da camada (`src/saldo_contrato/rules/`), com teste; o Terraform registra o mesmo arquivo no AWS Glue Data Quality.
+- Regra de qualidade nova entra no arquivo DQDL da camada (`src/saldo_contrato/rules/`), com teste; o Terraform registra o mesmo arquivo no AWS Glue Data Quality. Regra que bloqueia o dia vai em `<camada>.dqdl`; regra que só avisa, em `<camada>_alerta.dqdl`; estatística para a detecção de anomalias, no bloco `Analyzers`. Só use tipos de regra e de analisador que constem na referência do DQDL: o serviço recusa o arquivo inteiro por um nome inválido.
 - Tabela ou coluna nova entra no dicionário de dados (`src/saldo_contrato/data_dictionary.py`); há teste que recusa coluna sem descrição.
-- Recurso novo na AWS entra pelo Terraform, com teste de plano em `infra/*/tests/`. Nada é criado à mão na conta.
+- Recurso novo na AWS entra pelo Terraform, com teste de plano em `infra/*/tests/`. Nada é criado à mão na conta. Rode `make tf-fmt` antes do pull request: o CI recusa Terraform fora do formato.
+- Antes de escrever código para registrar algo sobre o pipeline (execuções, linhagem, estatísticas), confira se o serviço da AWS já registra. Ver `docs/observability.md`.
 - Mudou o resultado da amostra de propósito? Atualize `scripts/aws/sample_reference.json` no mesmo pull request, dizendo por quê.
 
 ## 2. Pull request
@@ -32,7 +33,9 @@ Regras do código:
 
 ## 3. Homologação
 
-O merge na branch `hml` implanta em homologação, um commit de cada vez. A esteira entrega código e infraestrutura; ela não executa o pipeline de dados. Quem quer ver a mudança rodando com dados dispara o job alterado em homologação, à mão (`docs/runbook.md`).
+O merge na branch `hml` implanta em homologação, um commit de cada vez. A esteira entrega código e infraestrutura; ela não executa o pipeline de dados. Quem quer ver a mudança rodando com dados dispara o job alterado em homologação, à mão (`docs/runbook.md`); para volume, há um gerador de dados fictícios (`scripts/generate_synthetic_data.py`).
+
+Espere a esteira de `hml` terminar antes de promover para a `main`: a conferência de produção recusa o commit cujo deploy em homologação ainda não terminou.
 
 Só o que mudou é enviado: o Terraform altera apenas a diferença. Mudar um script troca esse arquivo e atualiza só esse job.
 
@@ -46,4 +49,4 @@ O merge de `hml` na `main`, feito por quem é responsável pelo ambiente, implan
 - Nenhum dado real no repositório. Os arquivos do desafio são confidenciais e ficam fora do controle de versão.
 - Permissão nova em role: a menor possível, com o motivo no comentário.
 
-Operação do dia a dia: `docs/runbook.md`. Arquitetura e decisões: `docs/architecture.md`.
+Operação do dia a dia: `docs/runbook.md`. O que é registrado e onde ver: `docs/observability.md`. Arquitetura e decisões: `docs/architecture.md`.

@@ -3,16 +3,16 @@
 Uso local:  python jobs/gold_job.py --dt_processamento 2026-08-20
 No Glue:    o mesmo argumento, mais --ambiente aws e --warehouse s3://...
 
-Ordem do job: calcular tudo -> conferir -> gravar as quatro tabelas -> registrar a etapa gold.
-O dia só é FECHADO (publicado para consumo) depois, quando o qualidade_job avalia a gold com o
-AWS Glue Data Quality e aprova: gold reprovada não fecha o dia.
+Ordem do job: calcular tudo -> conferir -> gravar as quatro tabelas -> registrar a etapa gold ->
+portão de qualidade. O dia só é FECHADO (publicado para consumo) quando o portão, no fim deste
+job, avalia a gold com o AWS Glue Data Quality e aprova: gold reprovada não fecha o dia.
 """
 
 import time
 
 from pyspark.sql import functions as F
 
-from saldo_contrato import control, gold, quality_gate
+from saldo_contrato import control, gold, lineage, quality_gate
 from saldo_contrato.config import criar_spark
 from saldo_contrato.iceberg_io import criar_tabela, nome_tabela, sobrescrever_dia
 from saldo_contrato.logging_utils import LogJob
@@ -50,7 +50,7 @@ def _dia_anterior_fechado(spark, dia):
     # Portão de qualidade: qualidade reprovada não sobe nada para a gold.
     if dia not in control.dias_concluidos(spark, control.QUALIDADE_SILVER):
         raise ErroDeFechamento(
-            f"A silver de {dia} não tem a avaliação de qualidade aprovada: rode o qualidade_job da silver."
+            f"A silver de {dia} não tem a avaliação de qualidade aprovada: rode o silver_job de novo."
         )
     pendentes = sorted(d for d in silver_concluida - fechados if d < dia)
     if pendentes:
@@ -142,7 +142,6 @@ def executar(argv: list[str] | None = None) -> None:
         saldo_hoje, saldo_conta_hoje = do_contrato[2], da_conta[2]
         saldo_ontem = gold.totais(saldo_anterior, "vl_saldo_acumulado")[0]
         contratos, contas, agencias = do_contrato[3], da_conta[3], agencia.count()
-        contratos_distintos = saldo_contrato.select("id_contrato").distinct().count()
         log.info(
             "totais_de_controle",
             movimento_silver=esperado[0],
@@ -159,11 +158,9 @@ def executar(argv: list[str] | None = None) -> None:
                 f"Saldo do dia ({saldo_hoje}; por conta {saldo_conta_hoje}) difere de "
                 f"saldo anterior ({saldo_ontem}) + movimento ({esperado[0]})."
             )
-        if contratos_distintos != contratos:
-            raise ErroDeFechamento(
-                f"Grão quebrado: {contratos} linhas para {contratos_distintos} contratos em {dia} "
-                "(algum contrato aparece em mais de uma conta)."
-            )
+        # O grão (um contrato por linha no dia) é conferido pelo portão, na regra de chave
+        # (IsPrimaryKey "dt_referencia" "id_contrato"): conferir aqui também seria um segundo
+        # embaralhamento de todos os contratos. Grão quebrado reprova o portão e o dia não fecha.
 
         # --- Escritas. O dia e os posteriores deixam de estar fechados até a nova avaliação. ---
         control.invalidar_a_partir_de(spark, dia, control.GOLD)
@@ -174,10 +171,19 @@ def executar(argv: list[str] | None = None) -> None:
         # nela invalida o cache de quem a lê (as escritas acima usariam um recálculo).
         sobrescrever_dia(saldo_contrato, SALDO_CONTRATO, gold.PARTICAO, dia)
         control.concluir(spark, dia, control.GOLD, p.run_id)
+        # Marca o fim das escritas: o tempo até 'portao_de_qualidade' é o custo do portão.
+        log.info("escritas_concluidas", duracao_s=round(time.monotonic() - inicio, 1))
         # Portão de qualidade da gold, neste mesmo job: aprovada, o dia está fechado.
         regras = quality_gate.portao_da_camada(
             spark, log, "gold", dia, p.run_id, p.ambiente, f"{p.prefixo_regras}-gold"
         )
+
+        # O saldo do dia anterior vem da própria tabela de saldo por contrato: ela fica como destino.
+        lineage.publicar(
+            log, p.ambiente, JOB, p.run_id, dia,
+            le=[SILVER, COSIF],
+            grava=[SALDO_CONTRATO, SALDO_CONTA, CLASSIFICACAO_COSIF, RECONCILIACAO_AGENCIA, control.TABELA],
+        )  # fmt: skip
 
         log.info(
             "job_concluido",

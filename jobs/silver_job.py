@@ -9,11 +9,10 @@ como concluída. Se uma verificação falhar, nenhuma tabela é alterada.
 
 import math
 import time
-from datetime import timedelta
 
 from pyspark.sql import functions as F
 
-from saldo_contrato import control, quality_gate, quality_rules, silver
+from saldo_contrato import control, lineage, published_ids, quality_gate, quality_rules, silver
 from saldo_contrato.config import criar_spark
 from saldo_contrato.iceberg_io import criar_tabela, nome_tabela, sobrescrever_dia, substituir_tabela
 from saldo_contrato.logging_utils import LogJob
@@ -29,11 +28,10 @@ COSIF = nome_tabela("silver", "cosif_dominio")
 COLUNAS_COSIF = {"cod_cosif", "descricao", "natureza", "tipo_contrato_associado"}
 
 # limite_quarentena: fração de linhas reprovadas (0 a 1) acima da qual o dia não é publicado.
-# janela_unicidade_dias: quantos dias anteriores entram na checagem de id_transacao duplicado.
-#   0 = todo o histórico: unicidade global, como o contrato pede. É o valor em todos os ambientes.
-#   Um valor maior que zero limita a leitura do histórico, mas enfraquece a regra (um id repetido
-#   fora da janela passaria): só com aceite do dono do dado.
-OPCIONAIS = {"limite_quarentena": "0.15", "janela_unicidade_dias": "0", "prefixo_regras": ""}
+# baldes_de_id: em quantos baldes a tabela de ids publicados é dividida (vale na criação da tabela).
+#   A unicidade de id_transacao é sempre global, contra todos os dias anteriores, como o contrato
+#   pede: não há janela de dias.
+OPCIONAIS = {"limite_quarentena": "0.15", "baldes_de_id": "16", "prefixo_regras": ""}
 
 
 class ErroDeQualidade(Exception):
@@ -42,17 +40,17 @@ class ErroDeQualidade(Exception):
 
 def _ler_opcionais(p) -> tuple[float, int]:
     try:
-        limite, janela = float(p.limite_quarentena), int(p.janela_unicidade_dias)
+        limite, baldes = float(p.limite_quarentena), int(p.baldes_de_id)
     except ValueError:
-        limite, janela = math.nan, -1
+        limite, baldes = math.nan, 0
     # 'not (0 <= limite <= 1)' também barra NaN, que tornaria toda comparação falsa.
-    if not (0 <= limite <= 1) or janela < 0:
+    if not (0 <= limite <= 1) or baldes < 1:
         raise ValueError(
             "Parâmetros inválidos: --limite_quarentena deve estar entre 0 e 1 "
-            f"(veio {p.limite_quarentena!r}) e --janela_unicidade_dias deve ser inteiro >= 0 "
-            f"(veio {p.janela_unicidade_dias!r})."
+            f"(veio {p.limite_quarentena!r}) e --baldes_de_id deve ser inteiro >= 1 "
+            f"(veio {p.baldes_de_id!r})."
         )
-    return limite, janela
+    return limite, baldes
 
 
 def _ler_dominio_cosif(spark, caminho):
@@ -78,8 +76,8 @@ def executar(argv: list[str] | None = None) -> None:
     inicio = time.monotonic()
 
     try:
-        limite, janela = _ler_opcionais(p)
-        log.info("job_iniciado", ambiente=p.ambiente, limite_quarentena=limite, janela_unicidade_dias=janela)
+        limite, baldes = _ler_opcionais(p)
+        log.info("job_iniciado", ambiente=p.ambiente, limite_quarentena=limite, baldes_de_id=baldes)
         spark = criar_spark(JOB, p.ambiente, p.warehouse)
         particao = F.col(COLUNA_PARTICAO)
 
@@ -89,7 +87,7 @@ def executar(argv: list[str] | None = None) -> None:
         if dia not in control.dias_concluidos(spark, control.QUALIDADE_BRONZE):
             raise ErroDeQualidade(
                 f"A bronze de {dia} não tem a avaliação de qualidade aprovada: "
-                "rode o qualidade_job da bronze (e, antes dele, o bronze_job)."
+                "rode o bronze_job de novo (ele grava e avalia a bronze)."
             )
         criar_tabela(spark, SILVER, silver.DDL_SILVER, COLUNA_PARTICAO)
         criar_tabela(spark, QUARENTENA, silver.DDL_QUARENTENA, COLUNA_PARTICAO)
@@ -110,10 +108,13 @@ def executar(argv: list[str] | None = None) -> None:
         bronze_dia = spark.table(BRONZE).filter(particao == F.lit(dia))
         cosif, linhas_cosif = _ler_dominio_cosif(spark, p.caminho_cosif)
 
-        # Ids já publicados em dias ANTERIORES (o próprio dia está sendo refeito).
-        ja_publicados = spark.table(SILVER).filter(particao < F.lit(dia))
-        if janela > 0:
-            ja_publicados = ja_publicados.filter(particao >= F.lit(dia - timedelta(days=janela)))
+        # Ids do dia que já foram publicados em dias ANTERIORES (o próprio dia está sendo
+        # refeito). Unicidade global: confere contra todo o histórico, pela tabela de ids
+        # dividida em baldes, sem embaralhar o histórico (published_ids.py). O resultado é
+        # pequeno e fica em cache: 'classificado' o usa, e a tabela de ids é regravada no fim.
+        published_ids.preparar(spark, baldes, SILVER, dia)
+        ja_publicados = published_ids.ja_publicados(spark, bronze_dia, dia).persist()
+        log.info("ids_ja_publicados", ids_do_dia_ja_publicados_antes=ja_publicados.count())
 
         # Persistido: o mesmo DataFrame alimenta a contagem e as escritas de silver e quarentena.
         classificado = quality_rules.classificar(bronze_dia, cosif, ja_publicados).persist()
@@ -149,11 +150,14 @@ def executar(argv: list[str] | None = None) -> None:
             df_metricas = silver.metricas(contagem, linhas_cosif, dia, p.run_id, spark)
             sobrescrever_dia(silver.quarentena(classificado, p.run_id), QUARENTENA, COLUNA_PARTICAO, dia)
             sobrescrever_dia(df_metricas, METRICAS, COLUNA_PARTICAO, dia)
-            # SILVER por último: 'classificado' lê o histórico dela, e escrever numa tabela
-            # invalida o cache de quem a lê (as escritas acima usariam um recálculo).
             sobrescrever_dia(silver.validas(classificado, p.run_id), SILVER, COLUNA_PARTICAO, dia)
+            # Ids publicados por último: 'classificado' depende da tabela de ids, e escrever numa
+            # tabela invalida o cache de quem a lê (as escritas acima usariam um recálculo). Os ids
+            # saem da partição da silver que acabou de ser gravada, não do cache.
+            published_ids.publicar(spark, SILVER, dia)
         finally:
             classificado.unpersist()
+            ja_publicados.unpersist()
 
         gravadas = spark.table(SILVER).filter(particao == F.lit(dia)).count()
         na_quarentena = spark.table(QUARENTENA).filter(particao == F.lit(dia)).count()
@@ -163,10 +167,19 @@ def executar(argv: list[str] | None = None) -> None:
                 f"em {dia}. A etapa não foi marcada como concluída."
             )
         control.concluir(spark, dia, control.SILVER, p.run_id)
+        # Marca o fim das escritas: o tempo até 'portao_de_qualidade' é o custo do portão.
+        log.info("escritas_concluidas", duracao_s=round(time.monotonic() - inicio, 1))
         # Portão de qualidade da silver, neste mesmo job: aprovada, a gold pode rodar.
         regras = quality_gate.portao_da_camada(
             spark, log, "silver", dia, p.run_id, p.ambiente, f"{p.prefixo_regras}-silver"
         )
+
+        # A tabela de ids publicados é lida (dias anteriores) e gravada (o dia): fica como destino.
+        lineage.publicar(
+            log, p.ambiente, JOB, p.run_id, dia,
+            le=[BRONZE, p.caminho_cosif],
+            grava=[SILVER, QUARENTENA, METRICAS, COSIF, published_ids.PUBLICADOS, control.TABELA],
+        )  # fmt: skip
 
         log.info(
             "job_concluido",

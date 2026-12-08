@@ -95,8 +95,8 @@ run "segunda_etapa_com_as_tabelas_criadas" {
   }
 
   assert {
-    condition     = length(aws_glue_catalog_table_optimizer.tabela) == 26 && length([for k, o in aws_glue_catalog_table_optimizer.tabela : k if o.type == "compaction"]) == 4 && aws_glue_catalog_table_optimizer.tabela["silver.lancamento.retention"].configuration[0].retention_configuration[0].iceberg_configuration[0].snapshot_retention_period_in_days == 7
-    error_message = "As 11 tabelas com expiração de snapshots e remoção de órfãos, 4 com compactação; snapshots guardados por 7 dias."
+    condition     = length(aws_glue_catalog_table_optimizer.tabela) == 31 && length([for k, o in aws_glue_catalog_table_optimizer.tabela : k if o.type == "compaction"]) == 5 && aws_glue_catalog_table_optimizer.tabela["silver.lancamento.retention"].configuration[0].retention_configuration[0].iceberg_configuration[0].snapshot_retention_period_in_days == 7
+    error_message = "As 13 tabelas com expiração de snapshots e remoção de órfãos, 5 com compactação; snapshots guardados por 7 dias."
   }
 }
 

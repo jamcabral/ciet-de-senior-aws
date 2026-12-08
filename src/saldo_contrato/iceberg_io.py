@@ -16,8 +16,19 @@ def nome_tabela(camada: str, tabela: str) -> str:
     return f"{CATALOGO}.{camada}.{tabela}"
 
 
-def criar_tabela(spark: SparkSession, tabela: str, colunas_ddl: str, coluna_particao: str) -> None:
+def criar_tabela(
+    spark: SparkSession,
+    tabela: str,
+    colunas_ddl: str,
+    coluna_particao: str,
+    particionamento: str | None = None,
+    propriedades: dict[str, str] | None = None,
+) -> None:
     """Cria a tabela (e o namespace) se ainda não existir, sempre em Iceberg V3.
+
+    A partição é ``coluna_particao`` (o dia), a não ser que ``particionamento`` diga outra coisa
+    (por exemplo, ``bucket(16, id_transacao)``). ``propriedades`` acrescenta propriedades de
+    tabela; como tudo aqui, só valem na criação.
 
     A descrição da tabela e de cada coluna vem do dicionário de dados e fica no catálogo.
     """
@@ -26,18 +37,19 @@ def criar_tabela(spark: SparkSession, tabela: str, colunas_ddl: str, coluna_part
     if spark.catalog.tableExists(tabela):
         return
     namespace = tabela.rsplit(".", 1)[0]
+    extras = "".join(f",\n            '{chave}' = '{valor}'" for chave, valor in (propriedades or {}).items())
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {namespace}")
     spark.sql(
         f"""
         CREATE TABLE IF NOT EXISTS {tabela} ({data_dictionary.com_descricoes(tabela, colunas_ddl)})
         USING iceberg
-        PARTITIONED BY ({coluna_particao})
+        PARTITIONED BY ({particionamento or coluna_particao})
         COMMENT '{data_dictionary.descricao_da_tabela(tabela)}'
         TBLPROPERTIES (
             'format-version' = '{VERSAO_FORMATO}',
             -- Agrupa as linhas por partição antes de gravar: poucos arquivos grandes por dia.
             -- Depende do AQE (ligado por padrão) para dividir um dia grande em vários arquivos.
-            'write.distribution-mode' = 'hash'
+            'write.distribution-mode' = 'hash'{extras}
         )
         """
     )

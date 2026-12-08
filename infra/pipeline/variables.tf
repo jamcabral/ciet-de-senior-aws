@@ -113,10 +113,15 @@ variable "alerta_quarentena" {
   default     = 0.10
 }
 
-variable "janela_unicidade_dias" {
-  description = "Dias anteriores lidos na checagem de id_transacao duplicado (0 = todo o histórico)."
-  type        = string
-  default     = "0"
+variable "baldes_de_id" {
+  description = "Em quantos baldes a tabela de ids publicados (silver.id_publicado) é dividida. A unicidade de id_transacao é global, contra todos os dias anteriores; a tabela de ids, dividida pelo próprio id, deixa o Spark cruzar os ids do dia com o histórico balde a balde, sem embaralhar o histórico. Vale na criação da tabela: mudar depois exige recriá-la. Dimensionar para baldes de centenas de MB por dia de dados."
+  type        = number
+  default     = 16
+
+  validation {
+    condition     = var.baldes_de_id >= 1
+    error_message = "baldes_de_id deve ser pelo menos 1."
+  }
 }
 
 # Dimensionamento por job. O padrão é o da amostra do desafio (200 mil linhas).

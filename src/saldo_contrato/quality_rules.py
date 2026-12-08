@@ -150,11 +150,18 @@ def _marcar_duplicados(df: DataFrame, ids_ja_publicados: DataFrame) -> DataFrame
     # Ordem total e determinística: o lançamento mais antigo e, em empate de horário, a ordem dos
     # próprios campos da linha. Não depende de como o Spark divide os dados nem da ordem de
     # chegada; duas linhas só empatam se forem idênticas nos 12 campos, e aí tanto faz qual fica.
-    ordem = Window.partitionBy("id_transacao", candidata).orderBy(
+    # Só as candidatas disputam entre si, por id. As demais (já reprovadas) não entram na disputa:
+    # se fossem agrupadas pelo id, todas as de id vazio cairiam num grupo só, numa única tarefa
+    # (com 1% de ids vazios em produção, milhões de linhas), e o AQE só trata skew em join. Cada
+    # uma ganha uma chave própria, o hash da linha, e o grupo delas se espalha.
+    chave = F.when(candidata, F.col("id_transacao")).otherwise(
+        F.xxhash64(*[F.col(campo) for campo in CAMPOS_ORIGEM]).cast("string")
+    )
+    ordem = Window.partitionBy(chave, candidata).orderBy(
         F.col("_dt_lancamento"), *[F.col(campo) for campo in CAMPOS_ORIGEM]
     )
     # dropDuplicates: se o histórico tivesse um id repetido, o join multiplicaria a linha de hoje.
-    # Com histórico grande (sort-merge join) não custa shuffle a mais: o join já o reparte por id.
+    # ids_ja_publicados chega pequeno: só os ids de hoje que já existiam (published_ids.py).
     ja_publicados = (
         ids_ja_publicados.select("id_transacao").dropDuplicates().withColumn("_ja_publicado", F.lit(True))
     )

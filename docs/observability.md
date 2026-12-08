@@ -61,13 +61,46 @@ aws cloudwatch describe-alarms --alarm-name-prefix saldo-contrato-<ambiente> \
 
 ## Linhagem
 
-No Glue 6.1 os jobs enviam ao Glue Data Catalog o que leram e o que gravaram, sem código no script. Para ver:
+A linhagem chega ao Glue Data Catalog por dois caminhos, que se somam no mesmo grafo:
 
-```bash
-python3 scripts/aws/show_lineage.py gold.saldo_contrato_diario --perfil <perfil da conta>
+1. **Captura automática do Glue 6.1:** a cada escrita, o Spark envia o que deduz do plano de execução (tabelas lidas, tabela gravada e, quando consegue, de quais colunas cada coluna saiu). Sem código no script.
+2. **Declaração do próprio job** (`src/saldo_contrato/lineage.py`): ao terminar bem, cada job publica um evento com tudo o que leu e tudo o que gravou, pela API `PostLineageEvent`, que a AWS oferece para o código publicar a própria linhagem. As tabelas vão identificadas do jeito que o catálogo espera, para os dois caminhos formarem um grafo só.
+
+O segundo caminho existe porque o primeiro não é completo. Em homologação, a captura automática registrou silver → gold, mas não a bronze como origem da silver nem a origem do saldo por contrato: nesses pontos o DataFrame gravado vem de um cache, ou a tabela lida é a mesma que será gravada. Com a declaração do job, o caminho inteiro fica registrado, independentemente do que o Spark deduz:
+
+```mermaid
+flowchart LR
+  arquivo[("landing/fin_contabilidade_saldo_contrato")] --> jb(["bronze_job"])
+  jb --> bronze[("bronze.lancamento_raw")]
+  jb --> rej[("bronze.lancamento_rejeitado")]
+  bronze --> js(["silver_job"])
+  dominio[("landing/cosif_dominio")] --> js
+  js --> silver[("silver.lancamento")]
+  js --> quar[("silver.lancamento_quarentena")]
+  js --> met[("silver.dq_metricas")]
+  js --> cosif[("silver.cosif_dominio")]
+  js --> ids[("silver.id_publicado")]
+  silver --> jg(["gold_job"])
+  cosif --> jg
+  jg --> g1[("gold.saldo_contrato_diario")]
+  jg --> g2[("gold.saldo_conta_diario")]
+  jg --> g3[("gold.classificacao_cosif")]
+  jg --> g4[("gold.reconciliacao_agencia")]
+  jb & js & jg --> ctl[("controle.fechamento_diario")]
 ```
 
-O script sobe pelos nós de origem e imprime o caminho em texto e em Mermaid. No console, é a aba *Lineage* de cada tabela.
+Para ver o que está registrado na conta:
+
+```bash
+python3 scripts/aws/show_lineage.py gold.saldo_conta_diario --perfil <perfil da conta>
+```
+
+O script sobe pelos nós de origem e imprime o caminho em texto e em Mermaid. No console, é a aba *Lineage* de cada tabela. Além do catálogo, toda linha carrega `_run_id` (a execução que a gravou) e `_arquivo_origem`.
+
+Dois cuidados que a experiência em homologação deixou:
+
+- As roles dos jobs e o limite de permissões precisam de `glue:PostLineageEvent` com recurso `*`. Com um ARN no limite, o Glue nega o envio e descarta os eventos sem derrubar o job (`docs/architecture.md`, seção 8).
+- Falha ao publicar a linhagem vira aviso no log (`linhagem_nao_publicada`) e não derruba o job; o evento `linhagem_publicada` confirma o envio.
 
 ## Execuções dos jobs por SQL (`job_runs`)
 

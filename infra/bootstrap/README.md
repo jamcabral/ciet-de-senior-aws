@@ -4,7 +4,7 @@ Prepara uma conta AWS para receber o pipeline pela esteira do GitHub. É aplicad
 
 **Por que à mão:** a esteira entra na conta pela role de deploy e guarda o estado no bucket. Os dois precisam existir antes da primeira execução, e a role não pode criar a si mesma nem definir a própria permissão.
 
-**Situação:** escrito, validado (`make tf-validate`) e testado só com plano (`make tf-test`). Nunca foi aplicado numa conta.
+**Situação:** aplicado nas contas de homologação e de produção. Uma mudança aqui (no limite de permissões, por exemplo) não chega às contas pela esteira: tem de ser aplicada de novo, à mão, em cada conta.
 
 ## O que cria
 

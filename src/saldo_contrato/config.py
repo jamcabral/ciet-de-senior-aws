@@ -16,6 +16,17 @@ FUSO_HORARIO = "America/Sao_Paulo"
 AMBIENTES = ("local", "aws")
 
 
+# Faz o Spark cruzar balde a balde duas tabelas Iceberg divididas do mesmo jeito, sem embaralhar
+# (storage-partitioned join). Usado na unicidade global de id_transacao (published_ids.py).
+CONFIGURACAO_DE_BALDES = {
+    "spark.sql.sources.v2.bucketing.enabled": "true",
+    "spark.sql.sources.v2.bucketing.pushPartValues.enabled": "true",
+    "spark.sql.sources.v2.bucketing.partiallyClusteredDistribution.enabled": "true",
+    "spark.sql.iceberg.planning.preserve-data-grouping": "true",
+    "spark.sql.requireAllClusterKeysForCoPartition": "false",
+}
+
+
 def criar_spark(nome_app: str, ambiente: str, warehouse: str) -> SparkSession:
     """Cria a sessão Spark com Iceberg habilitado e o catálogo do ambiente pedido.
 
@@ -57,6 +68,9 @@ def criar_spark(nome_app: str, ambiente: str, warehouse: str) -> SparkSession:
             # Sem barra de progresso: ela sairia misturada às linhas de log JSON do job.
             .config("spark.ui.showConsoleProgress", "false")
         )
+
+    for chave, valor in CONFIGURACAO_DE_BALDES.items():
+        construtor = construtor.config(chave, valor)
 
     spark = construtor.getOrCreate()
     if ambiente == "local":

@@ -15,7 +15,7 @@ exemplo): o job lê todas.
 
 import time
 
-from saldo_contrato import bronze, control, quality_gate
+from saldo_contrato import bronze, control, lineage, quality_gate
 from saldo_contrato.config import criar_spark
 from saldo_contrato.iceberg_io import criar_tabela, nome_tabela, sobrescrever_dia, versao_formato
 from saldo_contrato.logging_utils import LogJob
@@ -83,10 +83,18 @@ def executar(argv: list[str] | None = None) -> None:
                 "Reprocesse o dia ou volte ao snapshot anterior (rollback_to_snapshot)."
             )
 
+        # Marca o fim das escritas: o tempo até 'portao_de_qualidade' é o custo do portão.
+        log.info("escritas_concluidas", duracao_s=round(time.monotonic() - inicio, 1))
         # Portão de qualidade da bronze, neste mesmo job: aprovada, a silver pode rodar.
         regras = quality_gate.portao_da_camada(
             spark, log, "bronze", dia, p.run_id, p.ambiente, f"{p.prefixo_regras}-bronze"
         )
+
+        lineage.publicar(
+            log, p.ambiente, JOB, p.run_id, dia,
+            le=[p.caminho_origem],
+            grava=[TABELA, REJEITADOS, control.TABELA],
+        )  # fmt: skip
 
         log.info(
             "job_concluido",

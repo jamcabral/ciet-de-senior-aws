@@ -11,7 +11,7 @@ Como a solução trata os lançamentos que violam o contrato de dados: o que vai
 | Bronze | Linhas sem estrutura acima do limite (15% do arquivo; `--limite_rejeitadas`): sinal de layout trocado ou de delimitador quebrado na origem | O dia inteiro não é ingerido | `bronze_job` |
 | Silver | Linha válida | `silver.lancamento` | `silver_job` |
 | Silver | Linha interpretável que viola uma regra do contrato | `silver.lancamento_quarentena`, com os motivos | `silver_job` |
-| Gold | A gold só agrega o que a silver aprovou: não há linha a rejeitar. Se a avaliação de qualidade da gold reprova | O dia não fecha (seção 9) | `qualidade_job` |
+| Gold | A gold só agrega o que a silver aprovou: não há linha a rejeitar. Se a avaliação de qualidade da gold reprova | O dia não fecha (seção 9) | `gold_job` (portão no fim do job) |
 
 Nada é descartado em silêncio. Na bronze: linhas do arquivo = linhas do dia + linhas sem data válida + linhas de outros dias + rejeitadas, e o job confere o que gravou. Na silver: bronze = silver + quarentena, e o job confere isso antes e depois de gravar. Na amostra não há nenhuma linha rejeitada na bronze. A linha com data de processamento vazia ou inválida entra no dia do arquivo em que chegou; num arquivo único com vários dias (a amostra), ela entraria na quarentena de cada dia processado. Linha com data válida de outro dia não é ingerida pelo processamento do dia.
 
@@ -80,7 +80,7 @@ Há um nível de **aviso** abaixo do bloqueio (10% por padrão, variável `alert
 | Cabeçalho fora do contrato, ou linhas sem estrutura acima do limite: ingestão bloqueada | Idem (falha do `bronze_job`) | `observability.tf` |
 | Qualquer linha sem estrutura, mesmo abaixo do limite | Alarme do CloudWatch sobre a métrica `LinhasRejeitadasBronze`, extraída do campo `linhas_rejeitadas` do evento `job_concluido` da bronze → SNS. O dia segue, mas essas linhas ficam fora do saldo: alguém precisa olhar `bronze.lancamento_rejeitado` e decidir com a origem | `observability.tf` |
 | Nenhum dia fechado em 26 horas | Alarme do CloudWatch. Nesta entrega não notifica em nenhum ambiente (não há execução agendada); `execucao_diaria = true` liga o envio ao SNS | `observability.tf` |
-| Avaliação do Glue Data Quality de uma camada (bronze, silver ou gold) com regra reprovada: a etapa seguinte não roda; na gold, o dia não fecha | Evento do serviço no EventBridge → SNS, e falha do job de qualidade (EventBridge → SNS). Se a avaliação terminar sem resultado, o job de qualidade também falha e a etapa seguinte não roda. Não vem da quarentena: indica defeito no job da camada (ver seção 9) | `observability.tf` |
+| Avaliação do Glue Data Quality de uma camada (bronze, silver ou gold) com regra reprovada: a etapa seguinte não roda; na gold, o dia não fecha | Evento do serviço no EventBridge → SNS, e falha do job da camada (EventBridge → SNS). Se a avaliação terminar sem resultado, o job de qualidade também falha e a etapa seguinte não roda. Não vem da quarentena: indica defeito no job da camada (ver seção 9) | `observability.tf` |
 
 Acima do limite chegam os dois avisos, o de volume e o de falha do job, porque a fração é registrada no log antes da verificação que bloqueia.
 

@@ -5,7 +5,7 @@ from datetime import date
 
 import pytest
 
-from saldo_contrato import control
+from saldo_contrato import control, published_ids
 from tests.integration.conftest import carregar_job, ingerir, lancamento
 
 silver_job = carregar_job("silver_job")
@@ -132,23 +132,61 @@ def test_reingerir_a_bronze_invalida_silver_e_gold_do_dia_em_diante(spark, orige
     assert control.dias_concluidos(spark, control.QUALIDADE_BRONZE) == {date(2026, 8, 20)}  # só o dia refeito
 
 
-def test_janela_de_unicidade_limita_os_dias_anteriores_consultados(spark, cenario):
+def test_unicidade_e_global_contra_todos_os_dias_anteriores(spark, cenario):
+    """Não há janela de dias: um id publicado em qualquer dia anterior é barrado."""
     d3 = "2026-08-22"
     linhas = [lancamento("x", D1), lancamento("y", D2)]
     linhas += [lancamento("x", d3), lancamento("y", d3), lancamento("z", d3)]
     cenario.gravar_origem(linhas)
     for dia in (D1, D2):
         _rodar(cenario, dia, limite_quarentena="0.9")
-    # Janela de 1 dia: só o dia 21 é consultado. "y" (do dia 21) é barrado; "x" (do dia 20) passa.
-    _rodar(cenario, d3, limite_quarentena="0.9", janela_unicidade_dias="1")
-    assert _ids(spark, silver_job.SILVER, d3) == ["x", "z"]
-    # Sem janela (padrão): unicidade global, os dois são barrados.
     _rodar(cenario, d3, limite_quarentena="0.9")
     assert _ids(spark, silver_job.SILVER, d3) == ["z"]
+    # A tabela de ids tem exatamente os ids publicados, com o dia de cada um.
+    publicados = spark.table(published_ids.PUBLICADOS).orderBy("id_transacao").collect()
+    assert [(linha[0], str(linha[1])) for linha in publicados] == [("x", D1), ("y", D2), ("z", d3)]
+
+
+def test_reprocessar_um_dia_troca_os_ids_publicados_desse_dia(spark, cenario):
+    cenario.gravar_origem([lancamento("x", D1), lancamento("y", D1)])
+    _rodar(cenario, D1)
+    cenario.gravar_origem([lancamento("x", D1)])  # o arquivo do dia foi corrigido: "y" saiu
+    ingerir(cenario, D1)
+    _rodar(cenario, D1)
+    assert [linha[0] for linha in spark.table(published_ids.PUBLICADOS).collect()] == ["x"]
+
+
+def test_tabela_de_ids_criada_depois_carrega_os_ids_que_a_silver_ja_tinha(spark, cenario):
+    """Silver com histórico e sem a tabela de ids (ambiente anterior a ela): a primeira execução
+    carrega os ids dos dias anteriores, e a unicidade continua global."""
+    cenario.gravar_origem([lancamento("x", D1), lancamento("x", D2), lancamento("w", D2)])
+    _rodar(cenario, D1)
+    for tabela in (published_ids.PUBLICADOS, published_ids.CANDIDATOS):
+        spark.sql(f"DROP TABLE {tabela} PURGE")
+    _rodar(cenario, D2, limite_quarentena="0.9")
+    assert _ids(spark, silver_job.SILVER, D2) == ["w"]
+    assert spark.table(published_ids.PUBLICADOS).count() == 2  # "x" do dia 20 e "w" do dia 21
+
+
+def test_o_cruzamento_com_os_ids_publicados_nao_embaralha_o_historico(spark, cenario):
+    """As duas tabelas têm a mesma divisão em baldes: o Spark cruza balde a balde. Um Exchange
+    no plano significaria reler e embaralhar todos os ids já publicados a cada dia."""
+    cenario.gravar_origem([lancamento("x", D1), lancamento("x", D2)])
+    _rodar(cenario, D1)
+    ingerir(cenario, D2)
+    spark.conf.set("spark.sql.autoBroadcastJoinThreshold", "-1")  # tabela pequena não vale como prova
+    try:
+        ja = published_ids.ja_publicados(spark, spark.table(silver_job.BRONZE), date.fromisoformat(D2))
+        plano = ja._jdf.queryExecution().executedPlan().toString()
+        assert ja.collect()[0][0] == "x"
+    finally:
+        spark.conf.unset("spark.sql.autoBroadcastJoinThreshold")
+    assert "Exchange" not in plano, plano
+    assert plano.count("groupedBy=id_transacao_bucket") >= 2
 
 
 OPCIONAIS_INVALIDOS = [{"limite_quarentena": "nan"}, {"limite_quarentena": "abc"}]
-OPCIONAIS_INVALIDOS += [{"limite_quarentena": "-0.5"}, {"janela_unicidade_dias": "-3"}]
+OPCIONAIS_INVALIDOS += [{"limite_quarentena": "-0.5"}, {"baldes_de_id": "0"}]
 
 
 @pytest.mark.parametrize("extras", OPCIONAIS_INVALIDOS)
@@ -238,3 +276,16 @@ def test_data_de_processamento_vazia_ou_invalida_vai_para_a_quarentena(spark, ce
     assert quarentena["data_ruim"]["motivos_rejeicao"] == ["tipo_ou_dominio_invalido"]
     assert quarentena["data_ruim"]["dt_processamento_origem"] == "20/08/2026"  # texto como veio
     assert str(quarentena["data_ruim"]["dt_processamento"]) == D1  # partição: dia da execução
+
+
+def test_tabela_de_ids_apaga_em_merge_on_read_e_e_iceberg_v3(spark, cenario):
+    """O DELETE de um dia não pode regravar os arquivos de ids dos outros dias."""
+    cenario.gravar_origem([lancamento("x", D1)])
+    _rodar(cenario, D1)
+    propriedades = {
+        linha["key"]: linha["value"]
+        for linha in spark.sql(f"SHOW TBLPROPERTIES {published_ids.PUBLICADOS}").collect()
+    }
+    assert propriedades["write.delete.mode"] == "merge-on-read"
+    assert propriedades["format-version"] == "3"
+

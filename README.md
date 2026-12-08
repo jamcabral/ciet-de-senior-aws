@@ -7,7 +7,13 @@ Pipeline diário que ingere os lançamentos contábeis (`fin_contabilidade_saldo
 - **Camadas:** bronze (fiel ao arquivo) → silver (tipada, validada, sem duplicata) → gold (agregada), com um **portão de qualidade do AWS Glue Data Quality no fim do job de cada camada** e quarentena do que é rejeitado.
 - **Governança e operação, em serviços da AWS:** linhagem e dicionário de dados no Glue Data Catalog, Lake Formation (classificação por etiquetas e perfis de leitura), Step Functions, CloudWatch, EventBridge e SNS, tudo em Terraform, com esteira de homologação e produção no GitHub Actions.
 
-O que foi executado: **tudo em Docker local**, com as mesmas versões de Spark, Python e Iceberg do Glue 6.1. Nada foi implantado na AWS: o Terraform passou em `validate` e em testes só de plano (`make tf-test`, sem conta), a DAG foi validada na imagem oficial do Airflow e os workflows de CI/CD nunca rodaram.
+O que foi executado:
+
+- **Em Docker local**, com as mesmas versões de Spark, Python e Iceberg do Glue 6.1: os 299 testes e os três dias da amostra do desafio.
+- **Na AWS, em homologação:** a infraestrutura foi implantada pela esteira (GitHub Actions, por OIDC) e o pipeline rodou no AWS Glue 6.1 com 1 milhão e com 10 milhões de linhas fictícias (`scripts/generate_synthetic_data.py`), com o portão do AWS Glue Data Quality em cada camada. Os números medidos estão em `docs/architecture.md` (seção 7) e `docs/observability.md`.
+- **Na AWS, em produção:** a infraestrutura foi implantada pela esteira; nenhum job rodou lá.
+
+A amostra do desafio é confidencial e não foi enviada à AWS: o que rodou na conta são dados inventados pelo gerador.
 
 ## Como rodar
 
@@ -19,7 +25,7 @@ Os dois arquivos do desafio (`fin_contabilidade_saldo_contrato.csv` e `cosif_dom
 make build     # imagem com Spark 4.1.3 + Iceberg 1.11.0 (~2 min na primeira vez)
 make clean     # se já rodou uma versão anterior: o formato das tabelas mudou
 make demo      # os três dias da amostra: bronze, silver e gold, cada job com o seu portão de qualidade (alguns minutos)
-make test      # 287 testes (alguns minutos)
+make test      # 299 testes (alguns minutos)
 ```
 
 Consultar o resultado:
@@ -38,7 +44,7 @@ make dia DIA=2026-08-21                      # reprocessa o dia 21 (bronze, silv
 make silver DIA=2026-08-22 LIMITE=0.01       # bloqueia: quarentena de 7,9% contra limite de 1%
 make gold DIA=2026-08-22                     # bloqueia: a silver do dia 22 foi invalidada pelo reprocesso do 21
 make dia DIA=2026-08-22                      # refaz o dia 22
-make qualidade CAMADA=gold DIA=2026-08-22    # um portão sozinho: avalia a tabela com as regras DQDL da camada
+make qualidade CAMADA=gold DIA=2026-08-22    # reavalia à mão o portão de uma camada, sem regravá-la
 make clean                                   # apaga as tabelas locais
 ```
 
@@ -51,13 +57,15 @@ Outros alvos: `make lint`, `make tf-validate` e `make tf-test` (Terraform: valid
 ## Estrutura
 
 ```
-jobs/                  pontos de entrada dos jobs Glue: bronze_job.py, silver_job.py, gold_job.py, quality_job.py
+jobs/                  pontos de entrada dos jobs Glue: bronze_job.py, silver_job.py, gold_job.py (cada um termina no portão de
+                       qualidade da sua camada) e quality_job.py (reavaliação avulsa de uma camada)
 src/saldo_contrato/    biblioteca com a lógica, enviada ao Glue como pacote e importada pelos jobs
   bronze.py              leitura do arquivo, validação estrutural e linhas rejeitadas
   silver.py              válidos, quarentena e métricas
   gold.py                convenção de sinal e agregações
   quality_rules.py       regras de qualidade aplicadas na silver (o que vai para a quarentena)
-  quality_gate.py        portão de qualidade: pedido de avaliação ao AWS Glue Data Quality e leitura do resultado
+  quality_gate.py        portão de qualidade: avaliação pelo AWS Glue Data Quality e registro da aprovação
+  published_ids.py       unicidade global de id_transacao pela tabela de ids em baldes
   dqdl.py                avaliador local das mesmas regras (demonstração e testes)
   rules/                 regras de cada camada em DQDL: bronze.dqdl, silver.dqdl, gold.dqdl
   control.py             etapas concluídas por dia: ordem, portões de qualidade e fechamento
@@ -87,7 +95,7 @@ docs/                  architecture.md, quarantine.md, runbook.md, observability
 CONTRIBUTING.md        como uma mudança vai do computador de quem desenvolve até produção
 ```
 
-Pastas e arquivos têm nomes em inglês; o conteúdo (nomes de domínio, comentários, mensagens e documentos) está em português. O job de qualidade se chama `qualidade` nos recursos da AWS e nos logs, e o arquivo dele é `jobs/quality_job.py`.
+Pastas e arquivos têm nomes em inglês; o conteúdo (nomes de domínio, comentários, mensagens e documentos) está em português. O job de reavaliação de qualidade se chama `qualidade` nos recursos da AWS e nos logs, e o arquivo dele é `jobs/quality_job.py`.
 
 ## Resultado na amostra (199.998 linhas, 3 dias)
 
@@ -106,12 +114,15 @@ Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); q
 
 - **Bronze em texto, exatamente como veio**, já em tabela Iceberg (histórico e time travel desde a ingestão); tipos do contrato na silver: a linha inválida chega à quarentena com o valor original.
 - **Quarentena em cada camada.** Bronze: cabeçalho fora do contrato bloqueia o arquivo; a linha com número de colunas diferente de 12 vai inteira para `bronze.lancamento_rejeitado`, e o dia só é bloqueado se elas passarem de um limite (15%). Silver: valor inválido vai para `silver.lancamento_quarentena` com todos os motivos, inclusive data de processamento vazia ou inválida. Gold: não há linha a rejeitar; se a avaliação reprova, o dia não fecha.
-- **Duplicata mantém a primeira ocorrência**, conferida contra todo o histórico (unicidade global). A escolha é determinística: dia anterior vence; no mesmo dia, o lançamento mais antigo; em empate de horário, a ordem dos campos da linha. Não depende de como o Spark divide os dados, e há teste para isso.
+- **Duplicata mantém a primeira ocorrência**, conferida contra todo o histórico (unicidade global, sem janela de dias). Os ids publicados ficam numa tabela só deles, dividida em baldes pelo id, e o cruzamento com os ids do dia não embaralha o histórico. A escolha é determinística: dia anterior vence; no mesmo dia, o lançamento mais antigo; em empate de horário, a ordem dos campos da linha. Não depende de como o Spark divide os dados, e há teste para isso.
 - **Sinal do saldo:** crédito e juros somam; débito, tarifa e IOF subtraem; estorno inverte.
 - **Idempotência:** cada job substitui o dia inteiro num commit.
 - **Ordem e atomicidade entre tabelas:** tabela de controle com a etapa concluída por dia, gravada por último; fora de ordem ou sobre etapa incompleta, o job bloqueia.
 - **Qualidade em todas as camadas, pelo AWS Glue Data Quality:** no fim do job de cada camada, o próprio job avalia o dia que gravou com as regras DQDL da camada (transform do Glue Data Quality, no mesmo cluster) e só registra o portão no controle se todas passarem. A silver exige o portão da bronze; a gold exige o da silver; **o dia só fecha com o portão da gold**. O portão está na tabela de controle, não só no orquestrador: disparar um job à mão não passa por cima dele. Regra reprovada gera alerta. A separação entre válidos e quarentena continua no job da silver (PySpark), igual no Docker e no Glue.
-- **Linhagem:** no Glue 6.1 cada job envia ao Glue Data Catalog o que leu e o que escreveu, por tabela e por coluna; além disso, toda linha carrega a execução e o arquivo de origem.
+- **Alertas e anomalias:** duas regras de alerta sobre contratos por conta (contas acima de Q3 + 1,5 × intervalo interquartil, e média fora da faixa de 3 a 5 do enunciado) avisam sem bloquear o dia; a detecção de anomalias do Glue Data Quality acompanha as estatísticas de cada camada.
+- **Linhagem:** no Glue 6.1 cada job envia ao Glue Data Catalog o que leu e o que escreveu, por tabela e por coluna (`scripts/aws/show_lineage.py` mostra o caminho); além disso, toda linha carrega a execução e o arquivo de origem.
+- **Observabilidade:** painel e alarmes no CloudWatch, avisos pelo EventBridge e SNS, execuções dos jobs na tabela de sistema `job_runs` do Glue. O que ver e onde: `docs/observability.md`.
+- **Consumo:** notebook Spark do Glue (`notebooks/consumption.ipynb`), só de leitura e só sobre dias fechados.
 - **Governança:** Lake Formation em modo híbrido: os jobs seguem com acesso por IAM (uma role por job, só com as camadas que usa) e quem consome o dado entra por etiquetas (camada, domínio, classificação), com as colunas que identificam o cliente restritas. Descrição de cada tabela e coluna no catálogo.
 - **Segurança:** criptografia com chave própria, só TLS, OIDC sem chave de acesso, limite de permissões nas roles que a esteira cria, análise estática e busca de segredos no CI. Macie, trilha de auditoria do CloudTrail e GuardDuty estão no Terraform, desligados por variável por causa do custo.
 - **Orquestração:** uma DAG do Airflow, pensada para o MWAA, que aqui roda num Airflow local em Docker; e, implantada pelo Terraform, uma máquina de estados do Step Functions com a mesma sequência de três jobs, disparada à mão. Sem agendamento em nenhuma das duas.
@@ -135,15 +146,15 @@ Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); q
 
 ## Limitações
 
-- **Não executado na AWS.** O lado Glue (catálogo, S3, empacotamento), o Glue Data Quality, a linhagem, o Lake Formation, a base das contas e a esteira estão escritos; o Terraform passou em `validate` e em testes de plano com provedor simulado, sem `plan` nem `apply` numa conta. Os workflows nunca rodaram no GitHub. As permissões das roles são um ponto de partida ainda não exercitado.
+- **Executado na AWS só em homologação e com dados fictícios.** Produção está implantada e nunca rodou um job. As medições são de 1 milhão e 10 milhões de linhas; o volume do enunciado (300 milhões por dia) não foi exercitado, e o dimensionamento de produção continua sendo estimativa. Ainda não exercitados na conta: a leitura governada pelo Lake Formation, as estatísticas de coluna, o notebook de consumo e o caminho de origem em Parquet.
 - **O avaliador local de regras não é o Glue Data Quality:** cobre só os tipos de regra usados nos arquivos e pode divergir do serviço em casos de borda. Serve à demonstração e aos testes das regras.
-- **A avaliação de qualidade olha só o dia processado** (consulta de pré-processamento do Glue Data Quality), para o tempo dela não crescer com o histórico. A unicidade contra os dias anteriores é garantida pelo job da silver. O número de workers e o prazo da avaliação em volume de produção são estimativa, a calibrar no teste de carga.
+- **A avaliação de qualidade olha só o dia processado**, para o tempo dela não crescer com o histórico. A unicidade contra os dias anteriores é garantida pelo job da silver. Uma regra reprovada faz o job da camada rodar duas vezes antes de a falha ser definitiva (os jobs têm uma nova tentativa no Glue).
 - **Governança em duas etapas:** a restrição das colunas pessoais e a manutenção automática das tabelas só entram depois que os jobs criam as tabelas (variável `tabelas_criadas`). Consumir pelo Lake Formation exige um motor que leia Iceberg V3.
-- **Homologação usa a amostra, não o dado de produção.** A leitura de produção por homologação sem cópia (catálogo secundário, somente leitura) é desenho, não código. O dimensionamento de produção é estimativa extrapolada da amostra.
+- **Homologação usa dados fictícios, não o dado de produção.** A leitura de produção por homologação sem cópia (catálogo secundário, somente leitura) é desenho, não código.
 - **O fechamento é convenção para o consumidor:** nada obriga a consultar a tabela de controle.
 - **Sem trava entre execuções simultâneas:** a serialização é do orquestrador.
 - **Reprocessar um dia obriga a refazer os seguintes**, em ordem.
-- **A unicidade global lê todo o histórico da silver**, e essa leitura cresce com os anos; a evolução para manter a regra em escala é uma tabela só de ids com bucket.
+- **A tabela de ids da unicidade global só foi testada localmente.** O ganho dela aparece com vários dias de volume alto, o que não foi medido; o número de baldes de produção é estimativa.
 - **Linha com data válida de outro dia** não é gravada pelo processamento do dia; com landing por dia, ela aparece só numa contagem do log (ver `docs/quarantine.md`).
 - **Origem Parquet:** validada pela presença das 12 colunas; um TIMESTAMP gravado como instante é lido no fuso de Brasília.
 - **Leitor de CSV:** linha em branco é ignorada sem contagem; aspa solta na última coluna é absorvida; o cabeçalho é comparado sem diferenciar maiúsculas, aceita arquivo compactado (`.gz`) e marca de ordem de bytes (BOM).
