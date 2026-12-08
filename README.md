@@ -1,1 +1,170 @@
-# ci-e-t
+# Saldo consolidado por contrato — Spark no AWS Glue, medallion em Iceberg V3
+
+Pipeline diário que ingere os lançamentos contábeis (`fin_contabilidade_saldo_contrato`), aplica as regras de qualidade do contrato de dados e produz o saldo consolidado por contrato e por conta, a classificação COSIF e a reconciliação por agência.
+
+- **Engine:** PySpark, no formato de job do AWS Glue 6.1 (Spark 4.1.3, Python 3.14, com o modo ANSI ligado, que é o padrão). No Glue 6.1 a linhagem (por tabela e por coluna) vai para o Glue Data Catalog sem mudar o script.
+- **Tabelas:** Apache Iceberg `format-version 3`, particionadas por dia, no Glue Data Catalog.
+- **Camadas:** bronze (fiel ao arquivo) → silver (tipada, validada, sem duplicata) → gold (agregada), com um **portão de qualidade do AWS Glue Data Quality depois de cada camada** e quarentena do que é rejeitado.
+- **Governança e operação, em serviços da AWS:** linhagem e dicionário de dados no Glue Data Catalog, Lake Formation (classificação por etiquetas e perfis de leitura), Step Functions, CloudWatch, EventBridge e SNS, tudo em Terraform, com esteira de homologação e produção no GitHub Actions.
+
+O que foi executado: **tudo em Docker local**, com as mesmas versões de Spark, Python e Iceberg do Glue 6.1. Nada foi implantado na AWS: o Terraform passou em `validate` e em testes só de plano (`make tf-test`, sem conta), a DAG foi validada na imagem oficial do Airflow e os workflows de CI/CD nunca rodaram.
+
+## Como rodar
+
+Pré-requisitos: Docker e `make`. A primeira construção da imagem precisa de internet (cerca de 500 MB de download; alguns minutos). Depois dela, `make demo`, `make test`, `make sql` e `make lint` rodam sem internet. `make tf-validate`, `make tf-test` e `make dag-test` baixam as imagens do Terraform e do Airflow (esta, ~2 GB) na primeira vez.
+
+Os dois arquivos do desafio (`fin_contabilidade_saldo_contrato.csv` e `cosif_dominio.csv`) não estão no repositório: são material do enunciado. Para rodar a demonstração, coloque-os em `data-engineer-senior-aws/desafio_tecnico_candidato/dados/` (ou informe outro caminho: `make demo ORIGEM=<csv> COSIF=<csv>`). Sem eles, funcionam `make lint`, `make test` (três testes que usam o arquivo real são pulados), `make tf-validate`, `make tf-test` e `make dag-test`.
+
+```
+make build     # imagem com Spark 4.1.3 + Iceberg 1.11.0 (~2 min na primeira vez)
+make clean     # se já rodou uma versão anterior: o formato das tabelas mudou
+make demo      # os três dias da amostra: bronze, silver e gold, com o portão de qualidade depois de cada uma (alguns minutos)
+make test      # 287 testes (alguns minutos)
+```
+
+Consultar o resultado:
+
+```
+make sql Q="SELECT * FROM glue_catalog.controle.fechamento_diario ORDER BY 1, 2"
+make sql Q="SELECT dt_referencia, sum(vl_movimento_dia) movimento, sum(vl_saldo_acumulado) saldo FROM glue_catalog.gold.saldo_contrato_diario GROUP BY 1 ORDER BY 1"
+make sql Q="SELECT regra, sum(linhas_reprovadas) reprovadas FROM glue_catalog.silver.dq_metricas GROUP BY 1 ORDER BY 1"
+make sql Q="SHOW TBLPROPERTIES glue_catalog.gold.saldo_contrato_diario ('format-version')"
+```
+
+Um dia de cada vez, reprocessamento e bloqueios:
+
+```
+make dia DIA=2026-08-21                      # reprocessa o dia 21 (os seis passos: três camadas e três portões)
+make silver DIA=2026-08-22 LIMITE=0.01       # bloqueia: quarentena de 7,9% contra limite de 1%
+make gold DIA=2026-08-22                     # bloqueia: a silver do dia 22 foi invalidada pelo reprocesso do 21
+make dia DIA=2026-08-22                      # refaz o dia 22
+make qualidade CAMADA=gold DIA=2026-08-22    # um portão sozinho: avalia a tabela com as regras DQDL da camada
+make clean                                   # apaga as tabelas locais
+```
+
+Fora da AWS não existe o Glue Data Quality: na demonstração local, as mesmas regras DQDL que o Terraform registra no serviço são avaliadas por um avaliador pequeno do próprio pacote (`dqdl.py`), só para a demonstração e para testar as regras. Na AWS, quem avalia é o serviço.
+
+Reprocessar um dia invalida esse dia e os seguintes, que precisam ser refeitos em ordem; o roteiro completo de demonstração dos bloqueios está em `docs/runbook.md`.
+
+Outros alvos: `make lint`, `make tf-validate` e `make tf-test` (Terraform: validação e testes só de plano, sem conta), `make dag-test` (DAG do Airflow 3.3.1, a versão mais recente do Amazon MWAA), `make airflow-local` (Airflow em Docker, na mesma versão, com a mesma DAG; as tarefas disparam os jobs na AWS e precisam de um perfil com credenciais).
+
+## Estrutura
+
+```
+jobs/                  pontos de entrada dos jobs Glue: bronze_job.py, silver_job.py, gold_job.py, quality_job.py
+src/saldo_contrato/    biblioteca com a lógica, enviada ao Glue como pacote e importada pelos jobs
+  bronze.py              leitura do arquivo, validação estrutural e linhas rejeitadas
+  silver.py              válidos, quarentena e métricas
+  gold.py                convenção de sinal e agregações
+  quality_rules.py       regras de qualidade aplicadas na silver (o que vai para a quarentena)
+  quality_gate.py        portão de qualidade: pedido de avaliação ao AWS Glue Data Quality e leitura do resultado
+  dqdl.py                avaliador local das mesmas regras (demonstração e testes)
+  rules/                 regras de cada camada em DQDL: bronze.dqdl, silver.dqdl, gold.dqdl
+  control.py             etapas concluídas por dia: ordem, portões de qualidade e fechamento
+  data_dictionary.py     descrição de cada tabela e coluna, gravada no catálogo
+  iceberg_io.py          criação de tabela V3 e escrita idempotente por dia
+  schemas.py             contrato de dados
+  config.py              sessão Spark e catálogo (local x AWS)
+  params.py              argumentos dos jobs
+  logging_utils.py       log estruturado em JSON
+tests/                 unit/ e integration/ (jobs de ponta a ponta)
+dags/                  DAG do Airflow (a que rodaria no MWAA; aqui, num Airflow local em Docker)
+infra/pipeline/        Terraform do pipeline, aplicado pela esteira: storage, IAM, jobs, observability,
+                       orchestration, governance, security, monitoring; valores em envs/hml e envs/prd
+infra/bootstrap/       Terraform aplicado uma vez por conta, à mão: estado, OIDC do GitHub, role de deploy
+                       e seu limite de permissões, administração do Lake Formation, orçamento
+scripts/               ferramentas de apoio (não rodam no Glue): smoke.py, sql.py, validate_dag.py
+scripts/aws/           apoio da esteira: validate_hml.py, split_sample.py, sample_reference.json
+docker/                imagem local (Spark e Iceberg do Glue 6.1) e o Airflow local
+.github/workflows/     ci.yml (lint, testes, Terraform, DAG, segurança) e deploy.yml (hml -> validação -> aprovações -> prd)
+docs/                  architecture.md, quarantine.md, runbook.md, architecture.drawio (três páginas) e img/
+CONTRIBUTING.md        como uma mudança vai do computador de quem desenvolve até produção
+```
+
+Pastas e arquivos têm nomes em inglês; o conteúdo (nomes de domínio, comentários, mensagens e documentos) está em português. O job de qualidade se chama `qualidade` nos recursos da AWS e nos logs, e o arquivo dele é `jobs/quality_job.py`.
+
+## Resultado na amostra (199.998 linhas, 3 dias)
+
+| Camada | Resultado |
+|---|---|
+| Bronze | 199.998 linhas, 66.666 por dia, idênticas ao CSV; nenhuma linha rejeitada por estrutura |
+| Silver | 183.952 lançamentos válidos, todos com `id_transacao` distinto |
+| Quarentena | 16.046 (8,02%): 2.411 campo ausente; 3.989 valor ≤ 0; 3.257 data futura; 3.309 COSIF fora do domínio; 3.080 duplicatas |
+| Gold | Saldo por contrato (95.200 contratos ao fim do dia 22), por conta (46.287), classificação COSIF (48 linhas por dia) e reconciliação (46 agências por dia) |
+| Conferência | Em cada dia, bronze = silver + quarentena, e o movimento da silver bate com as quatro tabelas gold |
+| Portões de qualidade | Em cada dia, todas as regras DQDL aprovadas: 6 na bronze, 15 na silver, 12 na gold; os três dias fechados |
+
+## Decisões principais
+
+Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); quarentena e bloqueios em [`docs/quarantine.md`](docs/quarantine.md); operação em [`docs/runbook.md`](docs/runbook.md).
+
+- **Bronze em texto, exatamente como veio**, já em tabela Iceberg (histórico e time travel desde a ingestão); tipos do contrato na silver: a linha inválida chega à quarentena com o valor original.
+- **Quarentena em cada camada.** Bronze: cabeçalho fora do contrato bloqueia o arquivo; a linha com número de colunas diferente de 12 vai inteira para `bronze.lancamento_rejeitado`, e o dia só é bloqueado se elas passarem de um limite (15%). Silver: valor inválido vai para `silver.lancamento_quarentena` com todos os motivos, inclusive data de processamento vazia ou inválida. Gold: não há linha a rejeitar; se a avaliação reprova, o dia não fecha.
+- **Duplicata mantém a primeira ocorrência**, conferida contra todo o histórico (unicidade global). A escolha é determinística: dia anterior vence; no mesmo dia, o lançamento mais antigo; em empate de horário, a ordem dos campos da linha. Não depende de como o Spark divide os dados, e há teste para isso.
+- **Sinal do saldo:** crédito e juros somam; débito, tarifa e IOF subtraem; estorno inverte.
+- **Idempotência:** cada job substitui o dia inteiro num commit.
+- **Ordem e atomicidade entre tabelas:** tabela de controle com a etapa concluída por dia, gravada por último; fora de ordem ou sobre etapa incompleta, o job bloqueia.
+- **Qualidade em todas as camadas, pelo AWS Glue Data Quality:** depois de cada camada, o job de qualidade pede ao serviço a avaliação da tabela com as regras DQDL da camada e só registra o portão no controle se todas passarem. A silver exige o portão da bronze; a gold exige o da silver; **o dia só fecha com o portão da gold**. O portão está na tabela de controle, não só no orquestrador: disparar um job à mão não passa por cima dele. Regra reprovada gera alerta. A separação entre válidos e quarentena continua no job da silver (PySpark), igual no Docker e no Glue.
+- **Linhagem:** no Glue 6.1 cada job envia ao Glue Data Catalog o que leu e o que escreveu, por tabela e por coluna; além disso, toda linha carrega a execução e o arquivo de origem.
+- **Governança:** Lake Formation em modo híbrido: os jobs seguem com acesso por IAM (uma role por job, só com as camadas que usa) e quem consome o dado entra por etiquetas (camada, domínio, classificação), com as colunas que identificam o cliente restritas. Descrição de cada tabela e coluna no catálogo.
+- **Segurança:** criptografia com chave própria, só TLS, OIDC sem chave de acesso, limite de permissões nas roles que a esteira cria, análise estática e busca de segredos no CI. Macie, trilha de auditoria do CloudTrail e GuardDuty estão no Terraform, desligados por variável por causa do custo.
+- **Orquestração:** uma DAG do Airflow, pensada para o MWAA, que aqui roda num Airflow local em Docker; e, implantada pelo Terraform, uma máquina de estados do Step Functions com a mesma sequência de seis passos, disparada à mão. Sem agendamento em nenhuma das duas.
+- **Homologação e produção:** uma conta AWS para cada, o mesmo Terraform com valores por ambiente, e uma esteira que só promove para produção o commit que passou em homologação (três dias da amostra nos jobs Glue, com os portões do Glue Data Quality, números de referência e linhagem conferida) e foi aprovado por uma pessoa, antes e depois de ver o plano de produção. Detalhes em `docs/architecture.md`.
+
+## Inconsistências do enunciado e premissas adotadas
+
+| Ponto | Premissa |
+|---|---|
+| SLA "< 1 hora (22h → 02h)": a janela tem 4 horas | Meta de execução de 1 hora; janela dura até 02:00; fechamento às 06:00 |
+| Contrato lista tipos sob "Bronze", mas os dados chegam como texto | Bronze em texto; tipos na silver |
+| "Formato de origem Parquet particionado", mas o arquivo é um CSV único | A bronze lê os dois formatos (`--formato_origem`); o CSV da amostra vai para o landing e a bronze já é Iceberg particionado |
+| `dt_lancamento` (com hora) ≤ `dt_processamento` (sem hora) | Compara as datas |
+| "Saldo de conta corrente", com seis tipos de contrato | Todos os tipos entram |
+| Sinal dos lançamentos e saldo inicial não definidos | Ver decisões; saldo inicial zero |
+| "Débitos vs. créditos por agência" sem definição | Pelo efeito no saldo |
+| Ids repetidos com conteúdo diferente | Mantém a primeira ocorrência |
+| `id_conta` vazio é dedutível do `id_contrato` | Não reparar: vai para a quarentena |
+| `tipo_contrato_associado` do COSIF só coincide com o tipo em ~17% das linhas | Indicador informativo, não regra |
+| Iceberg V3 e Athena | Na data da entrega, o Athena não lê V3; consumo por Spark ou Redshift |
+
+## Limitações
+
+- **Não executado na AWS.** O lado Glue (catálogo, S3, empacotamento), o Glue Data Quality, a linhagem, o Lake Formation, a base das contas e a esteira estão escritos; o Terraform passou em `validate` e em testes de plano com provedor simulado, sem `plan` nem `apply` numa conta. Os workflows nunca rodaram no GitHub. As permissões das roles são um ponto de partida ainda não exercitado.
+- **O avaliador local de regras não é o Glue Data Quality:** cobre só os tipos de regra usados nos arquivos e pode divergir do serviço em casos de borda. Serve à demonstração e aos testes das regras.
+- **A avaliação de qualidade olha só o dia processado** (consulta de pré-processamento do Glue Data Quality), para o tempo dela não crescer com o histórico. A unicidade contra os dias anteriores é garantida pelo job da silver. O número de workers e o prazo da avaliação em volume de produção são estimativa, a calibrar no teste de carga.
+- **Governança em duas etapas:** a restrição das colunas pessoais e a manutenção automática das tabelas só entram depois que os jobs criam as tabelas (variável `tabelas_criadas`). Consumir pelo Lake Formation exige um motor que leia Iceberg V3.
+- **Homologação usa a amostra, não o dado de produção.** A leitura de produção por homologação sem cópia (catálogo secundário, somente leitura) é desenho, não código. O dimensionamento de produção é estimativa extrapolada da amostra.
+- **O fechamento é convenção para o consumidor:** nada obriga a consultar a tabela de controle.
+- **Sem trava entre execuções simultâneas:** a serialização é do orquestrador.
+- **Reprocessar um dia obriga a refazer os seguintes**, em ordem.
+- **A unicidade global lê todo o histórico da silver**, e essa leitura cresce com os anos; a evolução para manter a regra em escala é uma tabela só de ids com bucket.
+- **Linha com data válida de outro dia** não é gravada pelo processamento do dia; com landing por dia, ela aparece só numa contagem do log (ver `docs/quarantine.md`).
+- **Origem Parquet:** validada pela presença das 12 colunas; um TIMESTAMP gravado como instante é lido no fuso de Brasília.
+- **Leitor de CSV:** linha em branco é ignorada sem contagem; aspa solta na última coluna é absorvida; o cabeçalho é comparado sem diferenciar maiúsculas, aceita arquivo compactado (`.gz`) e marca de ordem de bytes (BOM).
+- **Linha rejeitada na bronze não entra no saldo do dia.** Abaixo do limite o dia segue, e um alarme avisa de qualquer linha rejeitada; o valor do limite (15%) repete o da silver e deve ser calibrado com o dono do dado.
+- **Domínio COSIF sem vigência:** reprocessar um dia antigo usa o domínio atual.
+- **Retenção de 5 + 10 anos** está implementada para o arquivo de origem; para as tabelas Iceberg há só o desenho (`docs/architecture.md`, seção 8).
+- Redshift e BI, MWAA e glossário de negócio (SageMaker Catalog) estão só no desenho.
+
+## Próximos passos
+
+Deploy e teste de carga; avaliação de qualidade por database com detecção de anomalias; tabela de ids com bucket; branch de auditoria e visões de dias fechados; domínio COSIF com vigência; workers Graviton. Lista completa em `docs/architecture.md`.
+
+## Uso de IA
+
+O código e a documentação foram desenvolvidos com Claude Code, por fases. Em cada fase, agentes independentes (testes, revisão de código, conferência dos números com um cálculo à parte em Python puro, aderência ao enunciado, revisão de Spark) verificaram o resultado sem acesso às conclusões de quem desenvolveu.
+
+O que a IA errou e essa verificação pegou:
+
+- Comparava `dt_lancamento` (com hora) com `dt_processamento` como se fossem do mesmo tipo: reprovaria 196.622 linhas válidas.
+- Selecionava o dia da bronze convertendo o texto para data: aceitava `2026-08-20 lixo` e `2026-08`, e apagava o original.
+- Descartava em silêncio linha sem data válida, com o job em sucesso.
+- Deixava a gold fechar dias processados fora de ordem: 9 ids repetidos e saldo errado, sem nenhum erro. Virou o controle de etapas.
+- Deixava a gold fechar um dia sobre uma silver que tinha caído no meio.
+- Pôs cache na bronze, onde só gastava memória, e gravava a tabela lida pelo cache antes das outras, invalidando-o.
+- Propôs timeouts que, com retry, estouravam a janela de 4 horas, e não tinha percebido que o operador padrão do Airflow não acompanha a nova tentativa feita pelo Glue (resolvido com um operador próprio).
+- Assumiu que o Athena consultaria as tabelas; ele não lê Iceberg V3.
+- Pôs o portão de qualidade só no orquestrador: quem disparasse a gold à mão passava por cima. Foi para a tabela de controle.
+- Escreveu a regra de data futura das regras DQDL com conversão para data, que dependia do fuso de quem avalia: num avaliador em UTC, reprovaria lançamentos válidos da noite.
+
+As regras de negócio (duplicata, sinal, o que bloqueia) foram decididas por mim; a IA propôs opções.

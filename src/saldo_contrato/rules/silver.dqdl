@@ -1,0 +1,17 @@
+Rules = [
+    IsPrimaryKey "id_transacao",
+    IsComplete "valor_lancamento",
+    IsComplete "tipo_contrato",
+    IsComplete "tipo_lancamento",
+    IsComplete "id_contrato",
+    IsComplete "id_conta",
+    IsComplete "cod_agencia",
+    IsComplete "dt_lancamento",
+    IsComplete "cod_cosif",
+    IsComplete "flag_estorno",
+    IsComplete "id_lote",
+    ColumnValues "valor_lancamento" > 0,
+    ColumnValues "tipo_contrato" in ["CC", "POUP", "CDB", "LCI", "CONSORCIO", "SEGURO"],
+    ColumnValues "tipo_lancamento" in ["DEBITO", "CREDITO", "TARIFA", "JUROS", "IOF"],
+    CustomSql "select count(*) from primary where unix_timestamp(dt_lancamento) >= (cast(datediff(dt_processamento, date '1970-01-01') as bigint) + 1) * 86400 + 10800" = 0
+]

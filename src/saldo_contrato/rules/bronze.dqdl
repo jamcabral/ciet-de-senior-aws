@@ -1,0 +1,8 @@
+Rules = [
+    RowCount > 0,
+    ColumnCount = 16,
+    IsComplete "dt_processamento",
+    IsComplete "_run_id",
+    IsComplete "_arquivo_origem",
+    IsComplete "_ingerido_em"
+]

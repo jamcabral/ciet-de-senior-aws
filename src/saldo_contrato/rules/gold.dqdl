@@ -1,0 +1,14 @@
+Rules = [
+    RowCount > 0,
+    IsPrimaryKey "dt_referencia" "id_contrato",
+    IsComplete "id_conta",
+    IsComplete "vl_creditos",
+    IsComplete "vl_debitos",
+    IsComplete "vl_movimento_dia",
+    IsComplete "vl_saldo_acumulado",
+    IsComplete "qt_lancamentos",
+    ColumnValues "vl_creditos" >= 0,
+    ColumnValues "vl_debitos" >= 0,
+    ColumnValues "qt_lancamentos" >= 0,
+    CustomSql "select count(*) from primary where vl_movimento_dia <> vl_creditos - vl_debitos" = 0
+]

@@ -1,0 +1,6 @@
+.terraform/
+.build/
+*.tfstate*
+*.tfplan
+backend.tf
+base.tfplan

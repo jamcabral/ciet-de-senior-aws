@@ -1,0 +1,106 @@
+# Homologação: o plano gerado com os valores de envs/hml/terraform.tfvars (lidos pelo make tf-test).
+# Provedor AWS simulado: nenhum acesso à conta, nenhuma credencial.
+
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "111122223333"
+    }
+  }
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+}
+
+run "homologacao" {
+  command = plan
+
+  assert {
+    condition = [for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.id] == [
+      "landing-5-anos-quente-10-frio", "warehouse-expira", "warehouse-remove-marcador-de-exclusao",
+    ]
+    error_message = "Em hml o warehouse deve ter as duas regras de expiração e nenhuma de Intelligent-Tiering."
+  }
+
+  assert {
+    condition     = one([for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.expiration[0].days if r.id == "warehouse-expira"]) == 7
+    error_message = "A expiração do warehouse em hml deve ser de 7 dias."
+  }
+
+  assert {
+    condition     = one([for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.noncurrent_version_expiration[0].noncurrent_days if r.id == "warehouse-expira"]) == 7
+    error_message = "Em hml a versão antiga deve ser apagada em 7 dias."
+  }
+
+  assert {
+    condition     = one([for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.expiration[0].expired_object_delete_marker if r.id == "warehouse-remove-marcador-de-exclusao"]) == true
+    error_message = "Em hml o marcador de exclusão que sobra deve ser removido."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.sem_fechamento.actions_enabled == false
+    error_message = "Sem execução diária, o alarme de fechamento não deve notificar."
+  }
+
+  assert {
+    condition     = aws_glue_job.job["silver"].name == "saldo-contrato-hml-silver" && aws_glue_job.job["silver"].glue_version == "6.1"
+    error_message = "Os jobs de hml levam o ambiente no nome e rodam no Glue 6.1."
+  }
+
+  assert {
+    condition     = alltrue([for j in aws_glue_job.job : j.number_of_workers == 2 && j.worker_type == "G.1X"])
+    error_message = "Em hml os jobs usam o dimensionamento da amostra."
+  }
+
+  # Só o job de qualidade pede avaliação ao Glue Data Quality e entrega a role de qualidade.
+  assert {
+    condition = (
+      contains([for s in data.aws_iam_policy_document.job["qualidade"].statement : s.sid], "AvaliarComOGlueDataQuality") &&
+      contains([for s in data.aws_iam_policy_document.job["qualidade"].statement : s.sid], "EntregarARoleDeQualidadeAoGlue") &&
+      alltrue([for c in ["bronze", "silver", "gold"] : !contains(flatten([for s in data.aws_iam_policy_document.job[c].statement : s.actions]), "iam:PassRole")]) &&
+      alltrue([for c in ["bronze", "silver", "gold"] : !anytrue([for a in flatten([for s in data.aws_iam_policy_document.job[c].statement : s.actions]) : strcontains(a, "DataQuality")])])
+    )
+    error_message = "As permissões de Data Quality e de entregar role são só do job de qualidade."
+  }
+
+  assert {
+    condition     = aws_glue_job.job["bronze"].default_arguments["--limite_rejeitadas"] == "0.15" && aws_glue_job.job["qualidade"].default_arguments["--workers_avaliacao"] == "2"
+    error_message = "A bronze recebe o limite de linhas rejeitadas; em hml a avaliação de qualidade usa o mínimo de workers."
+  }
+
+  # Linha rejeitada na bronze não entra no saldo do dia: qualquer uma avisa.
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.linhas_rejeitadas.threshold == 0 && aws_cloudwatch_metric_alarm.linhas_rejeitadas.comparison_operator == "GreaterThanThreshold" && aws_cloudwatch_log_metric_filter.linhas_rejeitadas.metric_transformation[0].value == "$.linhas_rejeitadas"
+    error_message = "Tem de haver alarme para qualquer linha rejeitada na bronze."
+  }
+
+  # Monitores de execução: sucesso do job não basta. Variação de volume e duração perto do limite.
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.variacao_de_volume.threshold == 0.5 &&
+      aws_cloudwatch_log_metric_filter.volume["VariacaoVolume"].metric_transformation[0].value == "$.variacao_volume" &&
+      aws_cloudwatch_metric_alarm.duracao_perto_do_limite["silver"].threshold == 40 * 60 * 0.8 &&
+      aws_cloudwatch_metric_alarm.duracao_perto_do_limite["qualidade"].dimensions["Job"] == "qualidade_job" &&
+      length(aws_cloudwatch_metric_alarm.duracao_perto_do_limite) == 4
+    )
+    error_message = "Alarmes de variação de volume e de duração perto do limite de tempo de cada job."
+  }
+
+  # O job de qualidade lê as três camadas e só escreve na tabela de controle.
+  assert {
+    condition     = local.acessos["qualidade"].escreve == ["controle"] && local.acessos["qualidade"].landing == ""
+    error_message = "O job de qualidade não grava em nenhuma camada nem lê o landing."
+  }
+
+  assert {
+    condition     = aws_iam_role.job["gold"].permissions_boundary == "arn:aws:iam::111122223333:policy/saldo-contrato-hml-limite" && aws_iam_role.qualidade.permissions_boundary == "arn:aws:iam::111122223333:policy/saldo-contrato-hml-limite"
+    error_message = "Toda role do pipeline leva o limite de permissões criado pela base da conta."
+  }
+}

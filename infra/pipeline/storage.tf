@@ -1,0 +1,216 @@
+# Chave do domínio: criptografa dados, artefatos e logs.
+resource "aws_kms_key" "dominio" {
+  description             = "Chave do dominio financas-contabilidade (${local.prefixo})"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = data.aws_iam_policy_document.chave.json
+}
+
+resource "aws_kms_alias" "dominio" {
+  name          = "alias/${local.prefixo}"
+  target_key_id = aws_kms_key.dominio.key_id
+}
+
+data "aws_iam_policy_document" "chave" {
+  statement {
+    sid       = "AdministracaoPelaConta"
+    actions   = ["kms:*"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:${local.particao}:iam::${local.conta}:root"]
+    }
+  }
+  statement {
+    sid       = "LogsDoCloudWatch"
+    actions   = ["kms:Encrypt*", "kms:Decrypt*", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:Describe*"]
+    resources = ["*"]
+    principals {
+      type        = "Service"
+      identifiers = ["logs.${var.regiao}.amazonaws.com"]
+    }
+  }
+  statement {
+    sid       = "AlertasDoEventBridge"
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey*"]
+    resources = ["*"]
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com", "cloudwatch.amazonaws.com"]
+    }
+  }
+}
+
+# Um bucket de dados (landing + warehouse Iceberg) e um de artefatos (scripts e pacote Python).
+resource "aws_s3_bucket" "dados" {
+  bucket = "${local.prefixo}-dados-${local.conta}"
+}
+
+resource "aws_s3_bucket" "artefatos" {
+  bucket = "${local.prefixo}-artefatos-${local.conta}"
+}
+
+locals {
+  buckets = { dados = aws_s3_bucket.dados, artefatos = aws_s3_bucket.artefatos }
+}
+
+resource "aws_s3_bucket_public_access_block" "todos" {
+  for_each                = local.buckets
+  bucket                  = each.value.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "todos" {
+  for_each = local.buckets
+  bucket   = each.value.id
+  rule {
+    bucket_key_enabled = true # reduz chamadas ao KMS
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = aws_kms_key.dominio.arn
+    }
+  }
+}
+
+resource "aws_s3_bucket_versioning" "todos" {
+  for_each = local.buckets
+  bucket   = each.value.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+data "aws_iam_policy_document" "somente_tls" {
+  for_each = local.buckets
+  statement {
+    sid       = "NegarSemTLS"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [each.value.arn, "${each.value.arn}/*"]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "somente_tls" {
+  for_each = local.buckets
+  bucket   = each.value.id
+  policy   = data.aws_iam_policy_document.somente_tls[each.key].json
+}
+
+# Retenção do enunciado: 5 anos quente + 10 anos frio.
+resource "aws_s3_bucket_lifecycle_configuration" "dados" {
+  bucket = aws_s3_bucket.dados.id
+
+  # Landing: arquivo de origem imutável. Depois de 5 anos vai para arquivamento; some aos 15.
+  rule {
+    id     = "landing-5-anos-quente-10-frio"
+    status = "Enabled"
+    filter {
+      prefix = "landing/"
+    }
+    transition {
+      days          = 1825
+      storage_class = "DEEP_ARCHIVE"
+    }
+    expiration {
+      days = 5475
+    }
+    # Com versionamento, a expiração só marca o objeto como excluído; isto apaga de fato.
+    noncurrent_version_expiration {
+      noncurrent_days = 30
+    }
+  }
+
+  # Warehouse Iceberg em produção (sem expiração): não se arquiva arquivo por arquivo (a tabela
+  # deixaria de ser legível). Intelligent-Tiering move sozinho o que não é lido para camadas mais
+  # baratas, sem custo de recuperação. Versões antigas de objetos (já substituídas) saem em 30 dias.
+  dynamic "rule" {
+    for_each = var.warehouse_expiracao_dias == 0 ? [1] : []
+    content {
+      id     = "warehouse-intelligent-tiering"
+      status = "Enabled"
+      filter {
+        prefix = "warehouse/"
+      }
+      transition {
+        days          = 0
+        storage_class = "INTELLIGENT_TIERING"
+      }
+      noncurrent_version_expiration {
+        noncurrent_days = 30
+      }
+      # Os deletes do próprio Iceberg (expiração de snapshots, arquivos órfãos) deixam marcadores
+      # de exclusão no bucket versionado; sem isto, eles se acumulam e pesam na listagem.
+      expiration {
+        expired_object_delete_marker = true
+      }
+      abort_incomplete_multipart_upload {
+        days_after_initiation = 7
+      }
+    }
+  }
+
+  # Warehouse em homologação: nada fica guardado. O bucket é versionado, então são três passos:
+  # expirar a versão atual, apagar as versões antigas e remover o marcador de exclusão que sobra
+  # (o S3 não aceita esse último na mesma regra que tem "days").
+  # É esta regra que apaga de fato: a limpeza da esteira só marca os arquivos como excluídos.
+  # Atenção: a expiração apaga arquivos, não a tabela no catálogo. Uma tabela registrada cujos
+  # arquivos expiraram deixa de abrir; por isso a esteira limpa catálogo e pasta antes de cada
+  # validação (scripts/aws/validate_hml.py).
+  dynamic "rule" {
+    for_each = var.warehouse_expiracao_dias > 0 ? [1] : []
+    content {
+      id     = "warehouse-expira"
+      status = "Enabled"
+      filter {
+        prefix = "warehouse/"
+      }
+      expiration {
+        days = var.warehouse_expiracao_dias
+      }
+      # A versão atual expira no prazo e vira versão antiga; a antiga é apagada depois do mesmo
+      # prazo. No pior caso, um arquivo que ninguém apagou fica o dobro do prazo (14 dias com 7).
+      noncurrent_version_expiration {
+        noncurrent_days = var.warehouse_expiracao_dias
+      }
+      abort_incomplete_multipart_upload {
+        days_after_initiation = var.warehouse_expiracao_dias
+      }
+    }
+  }
+
+  dynamic "rule" {
+    for_each = var.warehouse_expiracao_dias > 0 ? [1] : []
+    content {
+      id     = "warehouse-remove-marcador-de-exclusao"
+      status = "Enabled"
+      filter {
+        prefix = "warehouse/"
+      }
+      expiration {
+        expired_object_delete_marker = true
+      }
+    }
+  }
+}
+
+# Glue Data Catalog: um database por camada.
+# Premissa: um ambiente por conta AWS (os nomes bronze/silver/gold/controle não levam o ambiente,
+# porque o código dos jobs os referencia por nome fixo).
+resource "aws_glue_catalog_database" "camada" {
+  for_each     = toset(local.camadas)
+  name         = each.key
+  description  = "Camada ${each.key} do pipeline de saldo por contrato"
+  location_uri = "${local.warehouse}/${each.key}"
+}

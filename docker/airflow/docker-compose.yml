@@ -1,0 +1,41 @@
+# Airflow local, em Docker, com a MESMA DAG que rodaria no Amazon MWAA (dags/).
+#
+# Para que serve: mostrar a orquestração como ela ficaria no MWAA, sem pagar pelo ambiente.
+# O Airflow roda aqui; os jobs e a avaliação de qualidade rodam na AWS (Glue e Glue Data
+# Quality), na conta do perfil informado. É a mesma versão do Airflow usada em "make dag-test":
+# a 3.3.1, a mais recente disponível no MWAA (MWAA User Guide, "Apache Airflow versions").
+#
+# Não é a imagem do MWAA: para um ambiente local idêntico ao do serviço, a AWS mantém o
+# projeto aws-mwaa-docker-images (MWAA User Guide, "Testing DAGs using the Amazon MWAA CLI utility").
+#
+# Uso (na raiz do repositório):
+#   make airflow-local AMBIENTE=hml PERFIL=<perfil da AWS da conta>   # sobe em http://localhost:8080
+#   (se a porta 8080 estiver ocupada: PORTA=8081)
+#   make airflow-local-parar
+# A DAG não tem agendamento aqui (a variável SALDO_AGENDAMENTO não é definida) e nasce pausada:
+# nada roda sozinho. Disparo manual, com o dia:
+#   {"dt_processamento": "2026-08-20"}
+# Nome próprio do projeto: sem ele, o Compose usaria o nome da pasta ("airflow") e dividiria a
+# rede com qualquer outro projeto de Airflow da máquina.
+name: saldo-contrato-airflow
+
+services:
+  airflow:
+    image: apache/airflow:3.3.1-python3.12 # a versão mais recente do Airflow no Amazon MWAA
+    command: standalone # banco, agendador e interface num contêiner só: suficiente para demonstração
+    ports:
+      - "127.0.0.1:${PORTA:-8080}:8080" # só nesta máquina; outra porta: make airflow-local PORTA=8081
+    environment:
+      SALDO_AMBIENTE_AWS: ${AMBIENTE:-hml} # a DAG monta os nomes dos jobs com o ambiente
+      AWS_PROFILE: ${PERFIL:-default}
+      AWS_DEFAULT_REGION: sa-east-1
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
+    volumes:
+      - ../../dags:/opt/airflow/dags:ro
+      # Diferenças para o MWAA: aqui a credencial é a do perfil (lá, a role de execução do
+      # ambiente), com executor sequencial e banco SQLite.
+      # Credenciais temporárias do perfil, só leitura (um login por SSO que expire tem de ser
+      # renovado fora do contêiner). Sem PASTA_AWS, monta uma pasta vazia:
+      # o Airflow sobe e carrega a DAG, mas as tarefas falham por falta de credencial.
+      - ${PASTA_AWS:-./sem-credenciais}:/home/airflow/.aws:ro

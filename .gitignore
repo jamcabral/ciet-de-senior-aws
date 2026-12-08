@@ -1,0 +1,17 @@
+.DS_Store
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.warehouse*/
+spark-warehouse/
+metastore_db/
+derby.log
+*.zip
+
+# Enunciado e dados do desafio ficam fora do controle de versão
+data-engineer-senior-aws/
+
+docs/aws-documentacao
+docs/decisoes
+docs/projeto

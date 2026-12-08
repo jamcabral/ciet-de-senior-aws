@@ -1,0 +1,505 @@
+{
+  "Comment": "Fechamento de um dia: bronze, silver e gold, cada camada seguida do seu portão de qualidade (AWS Glue Data Quality). O dia só fecha se a avaliação da gold aprovar. Entrada: {\"dt_processamento\": \"AAAA-MM-DD\"}",
+  "StartAt": "bronze",
+  "TimeoutSeconds": 14400,
+  "States": {
+    "bronze": {
+      "Type": "Task",
+      "Comment": "Roda o job bronze do dia e espera terminar",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "${prefixo}-bronze",
+        "Arguments": {
+          "--dt_processamento.$": "$.dt_processamento"
+        }
+      },
+      "ResultPath": "$.bronze",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "ResultPath": "$.falha",
+          "Next": "bronze: execução que falhou"
+        }
+      ],
+      "Next": "qualidade da bronze"
+    },
+    "bronze: execução que falhou": {
+      "Type": "Pass",
+      "Comment": "A causa da falha de um job traz a execução (JSON). Se o job nem chegou a iniciar (limite de execuções, permissão), a causa não é uma execução, este passo falha e a máquina para: não há nova tentativa a esperar",
+      "Parameters": {
+        "execucao.$": "States.StringToJson($.falha.Cause)"
+      },
+      "ResultPath": "$.falhou",
+      "Next": "bronze: nova tentativa do Glue"
+    },
+    "bronze: nova tentativa do Glue": {
+      "Type": "Pass",
+      "Comment": "O próprio Glue repete o job uma vez (max_retries = 1), em outra execução, cujo id é o da primeira com o sufixo _attempt_1",
+      "Parameters": {
+        "RunId.$": "States.Format('{}_attempt_1', $.falhou.execucao.Id)",
+        "consultas": 0
+      },
+      "ResultPath": "$.nova",
+      "Next": "bronze: esperar a nova tentativa"
+    },
+    "bronze: esperar a nova tentativa": {
+      "Type": "Wait",
+      "Seconds": 15,
+      "Next": "bronze: consultar a nova tentativa"
+    },
+    "bronze: consultar a nova tentativa": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:getJobRun",
+      "Parameters": {
+        "JobName": "${prefixo}-bronze",
+        "RunId.$": "$.nova.RunId"
+      },
+      "ResultPath": "$.tentativa",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "Glue.EntityNotFoundException"
+          ],
+          "ResultPath": "$.aindaNao",
+          "Next": "bronze: contar a consulta"
+        }
+      ],
+      "Next": "bronze: nova tentativa terminou?"
+    },
+    "bronze: contar a consulta": {
+      "Type": "Pass",
+      "Comment": "A nova tentativa ainda não apareceu",
+      "Parameters": {
+        "RunId.$": "$.nova.RunId",
+        "consultas.$": "States.MathAdd($.nova.consultas, 1)"
+      },
+      "ResultPath": "$.nova",
+      "Next": "bronze: ainda esperar?"
+    },
+    "bronze: ainda esperar?": {
+      "Type": "Choice",
+      "Comment": "Até 8 consultas de 15 segundos: 2 minutos, como a DAG",
+      "Choices": [
+        {
+          "Variable": "$.nova.consultas",
+          "NumericLessThan": 8,
+          "Next": "bronze: esperar a nova tentativa"
+        }
+      ],
+      "Default": "bronze falhou"
+    },
+    "bronze: nova tentativa terminou?": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.tentativa.JobRun.PreviousRunId",
+              "StringEqualsPath": "$.falhou.execucao.Id"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "SUCCEEDED"
+            }
+          ],
+          "Next": "qualidade da bronze"
+        },
+        {
+          "Or": [
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "STARTING"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "RUNNING"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "WAITING"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "STOPPING"
+            }
+          ],
+          "Next": "bronze: aguardar a nova tentativa"
+        }
+      ],
+      "Default": "bronze falhou"
+    },
+    "bronze: aguardar a nova tentativa": {
+      "Type": "Wait",
+      "Seconds": 60,
+      "Next": "bronze: consultar a nova tentativa"
+    },
+    "bronze falhou": {
+      "Type": "Fail",
+      "Error": "JobFalhou",
+      "Cause": "O job bronze falhou, e a nova tentativa do Glue não deu certo (ou não houve). O dia não foi fechado."
+    },
+    "qualidade da bronze": {
+      "Type": "Task",
+      "Comment": "Portão de qualidade: o job pede ao AWS Glue Data Quality a avaliação da tabela da bronze e, se todas as regras passam, registra a aprovação na tabela de controle. O job não tem nova tentativa (repetir não muda um dado reprovado)",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "${prefixo}-qualidade",
+        "Arguments": {
+          "--dt_processamento.$": "$.dt_processamento",
+          "--camada": "bronze"
+        }
+      },
+      "ResultPath": "$.qualidade_bronze",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.falha",
+          "Next": "qualidade da bronze não aprovada"
+        }
+      ],
+      "Next": "silver"
+    },
+    "qualidade da bronze não aprovada": {
+      "Type": "Fail",
+      "Error": "QualidadeNaoAprovada",
+      "Cause": "O job de qualidade da bronze não terminou bem (regra reprovada, avaliação em falha ou job que não iniciou): a etapa seguinte não roda. O motivo está no evento job_falhou do log do job"
+    },
+    "silver": {
+      "Type": "Task",
+      "Comment": "Roda o job silver do dia e espera terminar",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "${prefixo}-silver",
+        "Arguments": {
+          "--dt_processamento.$": "$.dt_processamento"
+        }
+      },
+      "ResultPath": "$.silver",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "ResultPath": "$.falha",
+          "Next": "silver: execução que falhou"
+        }
+      ],
+      "Next": "qualidade da silver"
+    },
+    "silver: execução que falhou": {
+      "Type": "Pass",
+      "Comment": "A causa da falha de um job traz a execução (JSON). Se o job nem chegou a iniciar (limite de execuções, permissão), a causa não é uma execução, este passo falha e a máquina para: não há nova tentativa a esperar",
+      "Parameters": {
+        "execucao.$": "States.StringToJson($.falha.Cause)"
+      },
+      "ResultPath": "$.falhou",
+      "Next": "silver: nova tentativa do Glue"
+    },
+    "silver: nova tentativa do Glue": {
+      "Type": "Pass",
+      "Comment": "O próprio Glue repete o job uma vez (max_retries = 1), em outra execução, cujo id é o da primeira com o sufixo _attempt_1",
+      "Parameters": {
+        "RunId.$": "States.Format('{}_attempt_1', $.falhou.execucao.Id)",
+        "consultas": 0
+      },
+      "ResultPath": "$.nova",
+      "Next": "silver: esperar a nova tentativa"
+    },
+    "silver: esperar a nova tentativa": {
+      "Type": "Wait",
+      "Seconds": 15,
+      "Next": "silver: consultar a nova tentativa"
+    },
+    "silver: consultar a nova tentativa": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:getJobRun",
+      "Parameters": {
+        "JobName": "${prefixo}-silver",
+        "RunId.$": "$.nova.RunId"
+      },
+      "ResultPath": "$.tentativa",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "Glue.EntityNotFoundException"
+          ],
+          "ResultPath": "$.aindaNao",
+          "Next": "silver: contar a consulta"
+        }
+      ],
+      "Next": "silver: nova tentativa terminou?"
+    },
+    "silver: contar a consulta": {
+      "Type": "Pass",
+      "Comment": "A nova tentativa ainda não apareceu",
+      "Parameters": {
+        "RunId.$": "$.nova.RunId",
+        "consultas.$": "States.MathAdd($.nova.consultas, 1)"
+      },
+      "ResultPath": "$.nova",
+      "Next": "silver: ainda esperar?"
+    },
+    "silver: ainda esperar?": {
+      "Type": "Choice",
+      "Comment": "Até 8 consultas de 15 segundos: 2 minutos, como a DAG",
+      "Choices": [
+        {
+          "Variable": "$.nova.consultas",
+          "NumericLessThan": 8,
+          "Next": "silver: esperar a nova tentativa"
+        }
+      ],
+      "Default": "silver falhou"
+    },
+    "silver: nova tentativa terminou?": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.tentativa.JobRun.PreviousRunId",
+              "StringEqualsPath": "$.falhou.execucao.Id"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "SUCCEEDED"
+            }
+          ],
+          "Next": "qualidade da silver"
+        },
+        {
+          "Or": [
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "STARTING"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "RUNNING"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "WAITING"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "STOPPING"
+            }
+          ],
+          "Next": "silver: aguardar a nova tentativa"
+        }
+      ],
+      "Default": "silver falhou"
+    },
+    "silver: aguardar a nova tentativa": {
+      "Type": "Wait",
+      "Seconds": 60,
+      "Next": "silver: consultar a nova tentativa"
+    },
+    "silver falhou": {
+      "Type": "Fail",
+      "Error": "JobFalhou",
+      "Cause": "O job silver falhou, e a nova tentativa do Glue não deu certo (ou não houve). O dia não foi fechado."
+    },
+    "qualidade da silver": {
+      "Type": "Task",
+      "Comment": "Portão de qualidade: o job pede ao AWS Glue Data Quality a avaliação da tabela da silver e, se todas as regras passam, registra a aprovação na tabela de controle. O job não tem nova tentativa (repetir não muda um dado reprovado)",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "${prefixo}-qualidade",
+        "Arguments": {
+          "--dt_processamento.$": "$.dt_processamento",
+          "--camada": "silver"
+        }
+      },
+      "ResultPath": "$.qualidade_silver",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.falha",
+          "Next": "qualidade da silver não aprovada"
+        }
+      ],
+      "Next": "gold"
+    },
+    "qualidade da silver não aprovada": {
+      "Type": "Fail",
+      "Error": "QualidadeNaoAprovada",
+      "Cause": "O job de qualidade da silver não terminou bem (regra reprovada, avaliação em falha ou job que não iniciou): a etapa seguinte não roda. O motivo está no evento job_falhou do log do job"
+    },
+    "gold": {
+      "Type": "Task",
+      "Comment": "Roda o job gold do dia e espera terminar",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "${prefixo}-gold",
+        "Arguments": {
+          "--dt_processamento.$": "$.dt_processamento"
+        }
+      },
+      "ResultPath": "$.gold",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "ResultPath": "$.falha",
+          "Next": "gold: execução que falhou"
+        }
+      ],
+      "Next": "qualidade da gold"
+    },
+    "gold: execução que falhou": {
+      "Type": "Pass",
+      "Comment": "A causa da falha de um job traz a execução (JSON). Se o job nem chegou a iniciar (limite de execuções, permissão), a causa não é uma execução, este passo falha e a máquina para: não há nova tentativa a esperar",
+      "Parameters": {
+        "execucao.$": "States.StringToJson($.falha.Cause)"
+      },
+      "ResultPath": "$.falhou",
+      "Next": "gold: nova tentativa do Glue"
+    },
+    "gold: nova tentativa do Glue": {
+      "Type": "Pass",
+      "Comment": "O próprio Glue repete o job uma vez (max_retries = 1), em outra execução, cujo id é o da primeira com o sufixo _attempt_1",
+      "Parameters": {
+        "RunId.$": "States.Format('{}_attempt_1', $.falhou.execucao.Id)",
+        "consultas": 0
+      },
+      "ResultPath": "$.nova",
+      "Next": "gold: esperar a nova tentativa"
+    },
+    "gold: esperar a nova tentativa": {
+      "Type": "Wait",
+      "Seconds": 15,
+      "Next": "gold: consultar a nova tentativa"
+    },
+    "gold: consultar a nova tentativa": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:getJobRun",
+      "Parameters": {
+        "JobName": "${prefixo}-gold",
+        "RunId.$": "$.nova.RunId"
+      },
+      "ResultPath": "$.tentativa",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "Glue.EntityNotFoundException"
+          ],
+          "ResultPath": "$.aindaNao",
+          "Next": "gold: contar a consulta"
+        }
+      ],
+      "Next": "gold: nova tentativa terminou?"
+    },
+    "gold: contar a consulta": {
+      "Type": "Pass",
+      "Comment": "A nova tentativa ainda não apareceu",
+      "Parameters": {
+        "RunId.$": "$.nova.RunId",
+        "consultas.$": "States.MathAdd($.nova.consultas, 1)"
+      },
+      "ResultPath": "$.nova",
+      "Next": "gold: ainda esperar?"
+    },
+    "gold: ainda esperar?": {
+      "Type": "Choice",
+      "Comment": "Até 8 consultas de 15 segundos: 2 minutos, como a DAG",
+      "Choices": [
+        {
+          "Variable": "$.nova.consultas",
+          "NumericLessThan": 8,
+          "Next": "gold: esperar a nova tentativa"
+        }
+      ],
+      "Default": "gold falhou"
+    },
+    "gold: nova tentativa terminou?": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.tentativa.JobRun.PreviousRunId",
+              "StringEqualsPath": "$.falhou.execucao.Id"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "SUCCEEDED"
+            }
+          ],
+          "Next": "qualidade da gold"
+        },
+        {
+          "Or": [
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "STARTING"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "RUNNING"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "WAITING"
+            },
+            {
+              "Variable": "$.tentativa.JobRun.JobRunState",
+              "StringEquals": "STOPPING"
+            }
+          ],
+          "Next": "gold: aguardar a nova tentativa"
+        }
+      ],
+      "Default": "gold falhou"
+    },
+    "gold: aguardar a nova tentativa": {
+      "Type": "Wait",
+      "Seconds": 60,
+      "Next": "gold: consultar a nova tentativa"
+    },
+    "gold falhou": {
+      "Type": "Fail",
+      "Error": "JobFalhou",
+      "Cause": "O job gold falhou, e a nova tentativa do Glue não deu certo (ou não houve). O dia não foi fechado."
+    },
+    "qualidade da gold": {
+      "Type": "Task",
+      "Comment": "Portão de qualidade: o job pede ao AWS Glue Data Quality a avaliação da tabela da gold e, se todas as regras passam, registra a aprovação na tabela de controle. O job não tem nova tentativa (repetir não muda um dado reprovado)",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "${prefixo}-qualidade",
+        "Arguments": {
+          "--dt_processamento.$": "$.dt_processamento",
+          "--camada": "gold"
+        }
+      },
+      "ResultPath": "$.qualidade_gold",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.falha",
+          "Next": "qualidade da gold não aprovada"
+        }
+      ],
+      "Next": "dia fechado"
+    },
+    "qualidade da gold não aprovada": {
+      "Type": "Fail",
+      "Error": "QualidadeNaoAprovada",
+      "Cause": "O job de qualidade da gold não terminou bem (regra reprovada, avaliação em falha ou job que não iniciou): a etapa seguinte não roda. O motivo está no evento job_falhou do log do job"
+    },
+    "dia fechado": {
+      "Type": "Succeed"
+    }
+  }
+}

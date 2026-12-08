@@ -1,0 +1,27 @@
+{
+  "_origem": "Números da amostra do desafio (199.998 linhas, três dias), conferidos localmente contra um cálculo independente, e o número de regras de qualidade de cada camada (arquivos .dqdl do pacote). A validação em homologação exige exatamente estes valores.",
+  "2026-08-20": {
+    "bronze": {"linhas_gravadas": 66666, "linhas_rejeitadas": 0},
+    "qualidade_bronze": {"camada": "bronze", "regras": 6, "regras_reprovadas": 0},
+    "silver": {"linhas_silver": 61289, "linhas_quarentena": 5377},
+    "qualidade_silver": {"camada": "silver", "regras": 15, "regras_reprovadas": 0},
+    "gold": {"contratos": 39950, "contas": 28972, "agencias": 46, "saldo_do_dia": "-28034176.78"},
+    "qualidade_gold": {"camada": "gold", "regras": 12, "regras_reprovadas": 0}
+  },
+  "2026-08-21": {
+    "bronze": {"linhas_gravadas": 66666, "linhas_rejeitadas": 0},
+    "qualidade_bronze": {"camada": "bronze", "regras": 6, "regras_reprovadas": 0},
+    "silver": {"linhas_silver": 61281, "linhas_quarentena": 5385},
+    "qualidade_silver": {"camada": "silver", "regras": 15, "regras_reprovadas": 0},
+    "gold": {"contratos": 70545, "contas": 41106, "agencias": 46, "saldo_do_dia": "-55862291.01"},
+    "qualidade_gold": {"camada": "gold", "regras": 12, "regras_reprovadas": 0}
+  },
+  "2026-08-22": {
+    "bronze": {"linhas_gravadas": 66666, "linhas_rejeitadas": 0},
+    "qualidade_bronze": {"camada": "bronze", "regras": 6, "regras_reprovadas": 0},
+    "silver": {"linhas_silver": 61382, "linhas_quarentena": 5284},
+    "qualidade_silver": {"camada": "silver", "regras": 15, "regras_reprovadas": 0},
+    "gold": {"contratos": 95200, "contas": 46287, "agencias": 46, "saldo_do_dia": "-83299995.14"},
+    "qualidade_gold": {"camada": "gold", "regras": 12, "regras_reprovadas": 0}
+  }
+}

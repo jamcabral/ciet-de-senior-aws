@@ -1,0 +1,18 @@
+[project]
+name = "saldo-contrato"
+version = "0.1.0"
+description = "Pipeline de saldo por contrato: Spark no AWS Glue, medallion em Apache Iceberg V3"
+requires-python = ">=3.14"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q -p no:cacheprovider"
+
+[tool.ruff]
+line-length = 110
+target-version = "py313"
+extend-exclude = ["data-engineer-senior-aws", ".warehouse*", "infra"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

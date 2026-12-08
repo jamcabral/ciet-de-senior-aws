@@ -1,0 +1,144 @@
+# Base da conta (aplicada uma vez por conta, à mão)
+
+Prepara uma conta AWS para receber o pipeline pela esteira do GitHub. É aplicada por quem administra a conta, uma vez na conta de homologação e uma vez na de produção. Depois disso, tudo o mais é implantado pela esteira (`.github/workflows/deploy.yml`).
+
+**Por que à mão:** a esteira entra na conta pela role de deploy e guarda o estado no bucket. Os dois precisam existir antes da primeira execução, e a role não pode criar a si mesma nem definir a própria permissão.
+
+**Situação:** escrito, validado (`make tf-validate`) e testado só com plano (`make tf-test`). Nunca foi aplicado numa conta.
+
+## O que cria
+
+| Recurso | Para quê |
+|---|---|
+| Bucket `saldo-contrato-<ambiente>-tfstate-<conta>` | Estado do Terraform do ambiente, na própria conta: versionado, criptografado, só por TLS, sem acesso público |
+| Provedor OIDC do GitHub | O GitHub Actions entra na conta sem chave de acesso |
+| Role `saldo-contrato-<ambiente>-deploy` | Assumida pela esteira. Só aceita este repositório, o ambiente do GitHub de mesmo nome e a branch `main`. Mexe em recursos com o prefixo `saldo-contrato-<ambiente>`, nos quatro databases do catálogo (`bronze`, `silver`, `gold`, `controle`, que não levam prefixo: um ambiente por conta) e nos conjuntos de regras do Glue Data Quality da conta. As ações de chave KMS valem para qualquer chave da conta (ver abaixo). Não pode assumir as roles que cria |
+| Política `saldo-contrato-<ambiente>-limite` | Limite de permissões (*permissions boundary*) das roles do pipeline: só os dois buckets do pipeline, ler, criar e atualizar tabela, enviar linhagem, logs do Glue, a chave e métricas, rodar os jobs e a avaliação de qualidade, pedir dado ao Lake Formation; de IAM, só entregar a role de qualidade ao Glue. A role de deploy só consegue criar ou alterar uma role se ela levar esse limite, e não pode retirá-lo nem alterá-lo. Sem isso, a esteira poderia criar uma role com permissão total e assumi-la |
+| Configuração do Lake Formation da conta | A role de deploy vira administradora do Lake Formation (só um administrador cria etiquetas, concede permissões e inclui perfis no modo híbrido), e databases e tabelas novos continuam acessíveis por IAM, que é como os jobs trabalham. Única por conta: se a conta já tiver administradores, informe-os em `administradores_lake_formation` para não removê-los |
+| Orçamento `saldo-contrato-<ambiente>-mensal` | E-mail com 80% do limite gasto e quando a previsão do mês passa do limite. Avisa; não bloqueia |
+
+Diferenças entre os ambientes na role de deploy:
+
+- **hml:** pode rodar os jobs (inclusive o de qualidade, que é quem pede a avaliação ao Glue Data Quality), consultar a linhagem das tabelas e apagar as tabelas da validação anterior (é o que `scripts/aws/validate_hml.py` faz).
+- **prd:** não roda job, não apaga tabela e tem negado o acesso direto ao conteúdo do bucket de dados.
+
+Limites conhecidos destas permissões:
+
+- **A proteção do dado de produção vale para o acesso direto e evita acidente, não ataque.** A role de deploy administra o bucket e o catálogo pelo Terraform (pode mudar política e ciclo de vida, e apagar um database) e implanta o código dos jobs que leem o dado. Contra uma mudança maliciosa por esse caminho, o controle é a aprovação humana antes do `apply` em produção, com o plano à vista.
+- **Administradora do Lake Formation:** um administrador pode conceder a si mesmo a leitura de qualquer tabela. Vale o mesmo controle do item acima: aprovação humana antes do `apply` em produção.
+- **Chave KMS:** as ações de chave valem para qualquer chave da conta, porque criar chave não aceita restrição por nome. A conta é dedicada ao pipeline; restringir por etiqueta é um ajuste para depois do primeiro deploy.
+- **Ponto de partida, nunca exercitado.** No primeiro `plan`/`apply` pela esteira, o que faltar aparece como `AccessDenied` e entra em `permissions.tf`; depois, o IAM Access Analyzer gera a política a partir do que a role de fato usou, para apertar o que sobrou.
+
+## Passo a passo
+
+A máquina não precisa de Terraform nem de AWS CLI: os comandos rodam em Docker. O que precisa existir é um perfil da AWS (`~/.aws`) com acesso de administração à conta do ambiente, com credenciais temporárias. Nenhuma chave vai para o repositório nem para o GitHub.
+
+Os valores (conta, e-mail, limite) são informados na hora; não são gravados em arquivo versionado.
+
+### 1. Planejar e aplicar (estado local)
+
+```bash
+cd infra/bootstrap
+TF="docker run --rm -it -v $PWD:/w -w /w -v $HOME/.aws:/root/.aws:ro -e AWS_PROFILE=<perfil da conta> hashicorp/terraform:1.11"
+
+$TF init
+$TF plan -out base.tfplan \
+  -var ambiente=hml \
+  -var conta_id=<12 dígitos da conta de hml> \
+  -var repositorio_github=<dono>/<repositório> \
+  -var orcamento_mensal_usd=10 \
+  -var email_orcamento=<e-mail>
+$TF apply base.tfplan
+```
+
+O Terraform recusa aplicar se o perfil não for o da conta informada em `conta_id`.
+
+Se a conta já tiver o provedor OIDC do GitHub (só pode haver um por conta), acrescente `-var criar_provedor_oidc=false`.
+
+Se a conta já tiver administradores do Lake Formation, acrescente `-var 'administradores_lake_formation=["<ARN>"]'`: a configuração é única por conta e a lista informada substitui a existente.
+
+### 2. Anotar as saídas
+
+```bash
+$TF output
+```
+
+- `bucket_do_estado` → variável `TF_STATE_BUCKET` do ambiente no GitHub.
+- `role_de_deploy` → variável `AWS_ROLE_ARN` do ambiente no GitHub.
+- `limite_de_permissoes` → só para conferência; o módulo principal monta esse nome por convenção.
+
+### 3. Levar o estado desta base para o bucket
+
+```bash
+cp backend.tf.example backend.tf
+$TF init -migrate-state \
+  -backend-config="bucket=<bucket_do_estado>" \
+  -backend-config="key=base/hml/terraform.tfstate" \
+  -backend-config="region=sa-east-1" \
+  -backend-config="use_lockfile=true"
+```
+
+No bucket do estado, a role de deploy só alcança as duas chaves do estado do módulo principal (o arquivo e o bloqueio); o estado desta base fica em outra chave. Há teste para isso (`make tf-test`). `backend.tf` e os arquivos de estado local não são versionados.
+
+Para a segunda conta, repita os passos numa cópia limpa da pasta (ou apague `.terraform/`, `backend.tf` e o estado local antes), trocando `hml` por `prd`.
+
+### 4. Configurar o GitHub (Settings → Environments)
+
+Criar os ambientes `hml` e `prd`. Em cada um, as variáveis:
+
+| Variável | Valor |
+|---|---|
+| `AWS_ROLE_ARN` | saída `role_de_deploy` da conta do ambiente |
+| `TF_STATE_BUCKET` | saída `bucket_do_estado` da conta do ambiente |
+| `EMAIL_ALERTA` | e-mail que recebe os alertas do pipeline. Obrigatório em `prd`; em `hml`, vazio só gera um aviso |
+
+No ambiente `prd`:
+
+- **Required reviewers:** pelo menos uma pessoa. Sem isso, o deploy em produção roda sem aprovação.
+- **Deployment branches and tags:** só `main`.
+
+No ambiente `hml`: **Deployment branches and tags:** só `main`. Sem revisores (o deploy em hml é automático).
+
+### 5. Ligar a esteira
+
+A esteira vem desativada: o job de homologação só roda se a variável de repositório `DEPLOY_ATIVO` valer `true` (Settings → Secrets and variables → Actions → Variables). Crie a variável depois de configurar os dois ambientes. Para desligar de novo, apague a variável ou troque o valor.
+
+### 6. Enviar a amostra para o landing de hml (uma vez)
+
+A amostra do desafio é confidencial e não está no repositório. Depois do primeiro deploy em hml (o bucket de dados é criado pela esteira):
+
+```bash
+# na raiz do repositório
+python3 scripts/aws/split_sample.py \
+  data-engineer-senior-aws/desafio_tecnico_candidato/dados/fin_contabilidade_saldo_contrato.csv \
+  data-engineer-senior-aws/desafio_tecnico_candidato/dados/cosif_dominio.csv \
+  /tmp/landing-hml
+
+docker run --rm -v $HOME/.aws:/root/.aws:ro -e AWS_PROFILE=<perfil da conta de hml> -v /tmp/landing-hml:/dados:ro \
+  amazon/aws-cli s3 sync /dados s3://<bucket de dados de hml>/landing/
+```
+
+A primeira execução da esteira falha na validação (o landing ainda está vazio). Depois de enviar a amostra, repita a esteira pelo botão "Run workflow".
+
+### 7. Linhagem consultável por SQL (uma vez por conta, opcional)
+
+No Glue 6.1 os jobs enviam a linhagem ao Glue Data Catalog sem nenhuma configuração: ela aparece na aba *Lineage* de cada tabela e pela API (`aws glue get-lineage-node --identifier <ARN da tabela>`). Para consultá-la também por SQL, numa tabela de sistema, quem administra a conta liga a exportação:
+
+```bash
+aws glue put-data-catalog-export-configuration --lineage S3TablesExport=ENABLED
+```
+
+### 8. Segunda etapa da governança (depois do primeiro fechamento em produção)
+
+As tabelas são criadas pelos jobs, não pelo Terraform. Depois que o primeiro dia fechar em produção, acrescente `tabelas_criadas = true` a `infra/pipeline/envs/prd/terraform.tfvars` e faça o merge: a esteira aplica a etiqueta `pessoal` nas colunas que identificam o cliente (o perfil de contabilidade deixa de enxergá-las) e liga a manutenção automática das tabelas. Em homologação a variável fica desligada, porque a esteira apaga as tabelas a cada validação.
+
+Se o Lake Formation atrapalhar o primeiro deploy, `habilitar_lake_formation = false` no mesmo arquivo deixa o pipeline só com IAM.
+
+## Fontes
+
+- AWS Prescriptive Guidance, *Best practices for using the Terraform AWS Provider*: *Backend best practices* (S3 com `use_lockfile`, versionamento, TLS, um backend por ambiente na conta do ambiente) e *Security best practices* (OIDC do GitHub com `aud`, `sub` e `ref`; credenciais temporárias também nas execuções locais; trava de conta com `allowed_account_ids`).
+- IAM User Guide, *Permissions boundaries for IAM entities* (limite de permissões como teto do que uma role criada por delegação pode fazer).
+- Whitepaper *Organizing Your AWS Environment Using Multiple Accounts* (uma conta por ambiente).
+- Lake Formation Developer Guide, *Hybrid access mode* e *Hybrid access mode considerations and limitations* (só um administrador do Lake Formation inclui perfis; criar tabela num local registrado exige a permissão de local de dados).
+- Glue Developer Guide, *Lineage for AWS Glue ETL jobs* e *Querying lineage with the lineage APIs*.
+- IAM User Guide, *Create a role for OpenID Connect federation* (restringir `token.actions.githubusercontent.com:sub`; regras de proteção nos ambientes do GitHub).

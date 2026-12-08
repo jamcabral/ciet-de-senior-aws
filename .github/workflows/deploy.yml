@@ -1,0 +1,209 @@
+name: Deploy
+
+# Esteira de promoção: homologação primeiro, produção só depois de validado e aprovado.
+#
+#   CI verde na main ─> hml (deploy + validação) ─> aprovação ─> plano de prd ─> aprovação ─> prd
+#
+# - O mesmo commit percorre a esteira inteira: o que foi validado em hml é o que vai para prd.
+#   (O pacote Python dos jobs leva o hash do conteúdo no nome; mesmo commit, mesmo pacote.)
+# - hml e prd são contas AWS diferentes. Em cada conta, a role de deploy só aceita este
+#   repositório, o ambiente do GitHub de mesmo nome e a branch main (OIDC; sem chave de acesso).
+# - A validação em hml roda os três dias da amostra nos jobs Glue, com o portão do AWS Glue Data
+#   Quality depois de cada camada, compara os números com a referência e confere se a linhagem
+#   chegou ao Glue Data Catalog (scripts/aws/validate_hml.py).
+# - Produção pede duas aprovações (revisores do ambiente "prd" no GitHub). A role de produção só
+#   pode ser assumida de dentro do ambiente "prd", inclusive para calcular o plano; por isso a
+#   primeira aprovação vem antes do plano (promover o que foi validado) e a segunda depois
+#   (aplicar exatamente o plano mostrado).
+# - Só dispara com o CI de um push na main deste repositório. O CI também roda em pull request
+#   (inclusive de fork); esse CI nunca dispara deploy.
+# - O disparo manual implanta a main atual sem esperar o CI: é para repetir a esteira (por exemplo,
+#   depois de enviar a amostra para o landing), não para pular a verificação.
+#
+# Este workflow nunca foi executado: nada foi implantado na AWS neste desafio.
+#
+# DESATIVADA até o dia do deploy: só roda com a variável de repositório DEPLOY_ATIVO = true.
+#
+# Pré-requisitos, uma vez por conta (infra/bootstrap/README.md):
+#   - aplicar infra/bootstrap na conta (bucket do estado, provedor OIDC, role de deploy, orçamento);
+#   - criar no GitHub os ambientes "hml" e "prd", com as variáveis AWS_ROLE_ARN, TF_STATE_BUCKET
+#     e EMAIL_ALERTA; em "prd", revisores obrigatórios e implantação só a partir da main;
+#   - enviar a amostra para o landing de hml (scripts/aws/split_sample.py).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch: # repetir a esteira à mão, sempre a partir da main
+
+permissions:
+  id-token: write # necessário para assumir a role por OIDC
+  contents: read
+
+# Concorrência por ambiente (em cada job): um commit de cada vez em hml, do deploy ao fim da
+# validação; e um deploy de prd de cada vez. Uma esteira parada à espera de aprovação em prd não
+# segura os commits seguintes em hml.
+
+env:
+  AWS_REGION: sa-east-1
+  TF_IN_AUTOMATION: "true"
+  TERRAFORM: "1.11"
+  # O commit que passou no CI (ou o da main, no disparo manual).
+  COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  hml:
+    name: Homologação (deploy e validação com a amostra)
+    # Só o CI de um push na main deste repositório dispara (nunca o de um pull request).
+    # O disparo manual vale apenas na main e não espera o CI.
+    # Interruptor: a esteira só roda com a variável DEPLOY_ATIVO = true no repositório
+    # (Settings > Secrets and variables > Actions > Variables). Sem ela, este job é pulado, os
+    # seguintes também, e nada toca a AWS nem cria ambiente no GitHub.
+    if: >-
+      vars.DEPLOY_ATIVO == 'true' && (
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    environment: hml
+    # Deploy e validação no MESMO job e no mesmo grupo: enquanto um commit está sendo validado,
+    # o deploy do commit seguinte espera. Em jobs separados, o segundo deploy trocaria o código
+    # dos jobs Glue no meio da validação do primeiro, e o primeiro seguiria para produção com um
+    # "validado" que não é dele.
+    concurrency:
+      group: hml
+      cancel-in-progress: false
+    # Dentro da sessão de 2 horas da role. No caso normal da amostra (poucos minutos por job)
+    # sobra. Os tetos do script somados (9 × 8 min dos jobs de camada + 9 × 13 min dos portões)
+    # passam deste limite: se os jobs ficarem lentos sem falhar, o GitHub encerra o job antes, sem
+    # promover nada.
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+      - name: Exigir as variáveis do ambiente
+        run: |
+          test -n "${{ vars.AWS_ROLE_ARN }}" || { echo "Defina AWS_ROLE_ARN no ambiente hml"; exit 1; }
+          test -n "${{ vars.TF_STATE_BUCKET }}" || { echo "Defina TF_STATE_BUCKET no ambiente hml"; exit 1; }
+          test -n "${{ vars.EMAIL_ALERTA }}" || echo "::warning::EMAIL_ALERTA vazio no ambiente hml: os alertas do pipeline não chegam a ninguém"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 7200 # deploy e dezoito execuções de job (três camadas e três portões por dia): passa de uma hora
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM }}
+          terraform_wrapper: false # sem o wrapper, "terraform output" devolve só o valor
+      - name: Init (estado na conta de hml)
+        working-directory: infra/pipeline
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=saldo-contrato/hml/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="use_lockfile=true"
+      - name: Plano
+        working-directory: infra/pipeline
+        run: >-
+          terraform plan -input=false -var-file=envs/hml/terraform.tfvars
+          -var "email_alerta=${{ vars.EMAIL_ALERTA }}" -out plano.tfplan
+      - name: Aplicar
+        working-directory: infra/pipeline
+        run: terraform apply -input=false plano.tfplan
+      - name: Bucket de dados
+        id: saidas
+        working-directory: infra/pipeline
+        run: echo "bucket=$(terraform output -raw bucket_dados)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Instalar o boto3
+        run: pip install --quiet boto3
+      - name: Validar (três dias da amostra, Glue Data Quality por camada, números de referência, linhagem)
+        run: python scripts/aws/validate_hml.py --prefixo saldo-contrato-hml --bucket "${{ steps.saidas.outputs.bucket }}"
+
+  prd-plano:
+    name: Plano de produção (1ª aprovação, promover o que foi validado)
+    needs: hml
+    runs-on: ubuntu-latest
+    environment: prd # revisores obrigatórios: o job espera a aprovação
+    concurrency:
+      group: deploy-prd
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+      - name: Exigir as variáveis do ambiente
+        run: |
+          test -n "${{ vars.AWS_ROLE_ARN }}" || { echo "Defina AWS_ROLE_ARN no ambiente prd"; exit 1; }
+          test -n "${{ vars.TF_STATE_BUCKET }}" || { echo "Defina TF_STATE_BUCKET no ambiente prd"; exit 1; }
+          test -n "${{ vars.EMAIL_ALERTA }}" || { echo "Defina EMAIL_ALERTA no ambiente prd: sem ele os alertas não chegam a ninguém"; exit 1; }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM }}
+      - name: Init (estado na conta de prd)
+        working-directory: infra/pipeline
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=saldo-contrato/prd/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="use_lockfile=true"
+      - name: Plano
+        working-directory: infra/pipeline
+        run: >-
+          terraform plan -input=false -var-file=envs/prd/terraform.tfvars
+          -var "email_alerta=${{ vars.EMAIL_ALERTA }}" -out plano.tfplan
+      # O plano referencia o zip do pacote gerado aqui (.build/): os dois sobem juntos, para o
+      # apply encontrar o mesmo arquivo no mesmo caminho.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plano-prd
+          include-hidden-files: true
+          retention-days: 3
+          path: |
+            infra/pipeline/plano.tfplan
+            infra/pipeline/.build/
+
+  prd-aplicar:
+    name: Deploy em produção (2ª aprovação, aplicar o plano mostrado)
+    needs: prd-plano
+    runs-on: ubuntu-latest
+    environment: prd
+    concurrency:
+      group: deploy-prd
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: plano-prd
+          path: infra/pipeline
+      - name: Aplicar exatamente o plano aprovado
+        working-directory: infra/pipeline
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=saldo-contrato/prd/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="use_lockfile=true"
+          terraform apply -input=false plano.tfplan

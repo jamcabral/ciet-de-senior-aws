@@ -1,0 +1,177 @@
+# Runbook — fechamento diário de saldo por contrato
+
+Janela: início às 22:00, meta de término em 1 hora, limite às 02:00. O fechamento contábil é às 06:00.
+
+## Como saber o estado de um dia
+
+```
+make sql Q="SELECT * FROM glue_catalog.controle.fechamento_diario ORDER BY dt_referencia, etapa"
+```
+
+| O que aparece para o dia | Significado |
+|---|---|
+| As cinco etapas, até `qualidade_gold` | Dia **fechado**: publicado para consumo |
+| Até `gold`, sem `qualidade_gold` | Gold gravada, mas ainda não avaliada ou reprovada: o dia **não** está fechado |
+| Até `qualidade_silver` | Silver pronta e aprovada; a gold não rodou ou falhou |
+| Até `silver`, sem `qualidade_silver` | Silver gravada, mas ainda não avaliada ou reprovada: a gold não roda |
+| Só `qualidade_bronze` | Bronze ingerida e aprovada; a silver não rodou, falhou ou foi bloqueada |
+| Nenhuma linha | Nada rodou, a bronze não foi avaliada, ou o dia foi invalidado por reprocessamento de um dia anterior |
+
+A sequência de um dia é sempre: bronze → `qualidade_bronze` → silver → `qualidade_silver` → gold → `qualidade_gold`.
+
+Na AWS, a mesma consulta roda num job Spark ou no Redshift (o Athena não lê Iceberg V3).
+
+## O job falhou. E agora?
+
+1. **Leia o motivo.** O log tem um evento `job_falhou` com o campo `motivo`. No CloudWatch Logs Insights, no grupo `/aws-glue/jobs/saldo-contrato-<ambiente>/output`: `filter evento = "job_falhou" | fields ts, job, dt_processamento, motivo`.
+2. **O Glue já tentou de novo** uma vez nos jobs das camadas (`max_retries = 1`; a DAG não repete, só acompanha as duas tentativas). O job de qualidade não tem nova tentativa: regra reprovada não melhora rodando de novo. O alerta do EventBridge chega a cada tentativa que falha.
+3. **Classifique:**
+
+| Motivo | Causa | Ação |
+|---|---|---|
+| `Arquivo de origem com cabeçalho fora do contrato` | O arquivo não é o dataset esperado | Acionar a origem para reenviar; reexecutar a bronze |
+| `... linhas (...) sem a estrutura do contrato ..., acima do limite de ...` | Layout trocado ou delimitador quebrado na origem: linhas com número de colunas diferente de 12 acima do limite (15%) | Acionar a origem para reenviar; reexecutar a bronze. Abaixo do limite não há falha: as linhas ficam em `bronze.lancamento_rejeitado` |
+| `Origem não encontrada` (na bronze) | O arquivo do dia não chegou: na AWS o landing é uma pasta por dia, e a pasta não existe | Conferir o landing; reexecutar quando o arquivo chegar |
+| `A bronze de ... não tem a avaliação de qualidade aprovada` (na silver) ou `A silver de ... não tem a avaliação de qualidade aprovada` (na gold) | O portão da camada anterior não foi aprovado, ou foi reaberto por um reprocessamento | Rodar o job de qualidade da camada indicada; se ele reprovar, ver "qualidade reprovada" |
+| `Qualidade da <camada> reprovada em N regra(s): ...` (no job de qualidade) | A tabela da camada não passou nas regras do Glue Data Quality | Ver "qualidade reprovada" |
+| `Avaliação ... do Glue Data Quality terminou em ...` / `terminou sem resultado` | A avaliação não chegou ao fim (permissão, tempo, capacidade) | Corrigir a causa e reexecutar o job de qualidade da camada. O dado não está sob suspeita |
+| `... não tem linhas de ...` / `A etapa ... não está concluída` (no job de qualidade) | O job da camada não rodou para o dia | Rodar o job da camada antes |
+| Linhas com `dt_processamento` vazio ou inválido | Não bloqueiam: vão para a quarentena do dia do arquivo (`campo_obrigatorio_ausente` ou `tipo_ou_dominio_invalido`) | Tratar como qualquer quarentena |
+| `Nenhuma linha com dt_processamento = ...` | O arquivo é de outro dia | Conferir o landing |
+| `... em quarentena, acima do limite de ...` | Qualidade do dia fora do normal | Ver "Quarentena acima do limite" |
+| `Domínio COSIF ... vazio / sem a(s) coluna(s) / repetido` | Tabela de domínio com problema | Corrigir o arquivo de domínio; reexecutar a silver |
+| `Dia(s) anterior(es) sem silver concluída` / `ainda não fechado(s)` | Ordem quebrada: um dia anterior está pendente | Processar o dia pendente primeiro |
+| `Silver de ... não está concluída` | A silver do dia falhou ou não rodou | Reexecutar a silver, depois a gold |
+| `Totais de controle divergem` / `Saldo do dia ... difere` / `Grão quebrado` | Erro de cálculo ou de dado na gold | **Não forçar.** Nada foi gravado; investigar com engenharia |
+| `Grão quebrado: ... contrato aparece em mais de uma conta` | Um contrato mudou de conta entre dias | Reexecutar não resolve: a linha antiga vem do saldo anterior. Corrigir na origem e reprocessar a partir do dia da troca |
+| `A tabela bronze ainda não existe` | Ambiente novo | Rodar a bronze primeiro |
+| Erro de infraestrutura (S3, timeout, falta de capacidade) | Transitório | Reexecutar |
+
+4. **Antes de redisparar, confira o estado do job no Glue.** Se a tarefa do Airflow morreu, ou a execução do Step Functions foi abortada ou esgotou o tempo, o job (ou a nova tentativa do Glue) pode ter continuado rodando. Um novo disparo falha por limite de execuções simultâneas (`max_concurrent_runs = 1`), e a máquina de estados para na hora, sem esperar nada; espere o job terminar e dispare de novo.
+5. **Reexecutar é seguro.** Todo job substitui o dia inteiro num commit; rodar de novo não duplica. Um job que falhou antes de concluir não deixa a etapa marcada, então a etapa seguinte não roda sobre dado pela metade.
+
+## Falha às 03:00, fechamento às 06:00
+
+- O que os consumidores veem: o **último dia fechado**. O dia em processamento não está marcado como fechado.
+- Cada tabela muda por commit atômico: nenhuma tabela fica com um dia pela metade. Entre tabelas pode haver diferença momentânea, e é por isso que o consumo deve olhar o controle.
+- Tempo para refazer o dia inteiro: da ordem de 45 minutos em produção para os três jobs de camada (estimativa), mais os três portões de qualidade, cujo tempo não foi medido (cada um tem limite de 12 minutos). Às 03:00 ainda cabem duas tentativas completas antes das 06:00 se os tempos ficarem na estimativa; se os jobs forem até o limite de tempo (126 minutos numa passagem), cabe uma só.
+- Se o problema for de dado e não houver correção a tempo: a decisão de publicar com ressalva ou atrasar o fechamento é do dono do dado (Squad Contábil), não da engenharia.
+
+## Quarentena acima do limite
+
+O job da silver bloqueia e **não grava nada**; os dias já fechados continuam fechados.
+
+1. Ver o que reprovou: o evento `qualidade_avaliada` do log traz a contagem por regra.
+2. Se for problema da origem: reenvio do arquivo e reprocessamento.
+3. Se o dono do dado aceitar publicar assim: reexecutar a silver com um limite maior, de forma explícita e registrada (`--limite_quarentena`). O limite é parâmetro do job para isso.
+
+## Chegou o alerta de "qualidade reprovada" (Glue Data Quality)
+
+Este procedimento e o seguinte descrevem peças que nunca rodaram na AWS; os passos no console são os esperados, não os conferidos.
+
+Depois de cada camada, o job de qualidade pede ao Glue Data Quality a avaliação da tabela da camada. É um portão: reprovada a bronze, a silver não roda; reprovada a silver, a gold não roda; reprovada a gold, o dia não fecha. Chegam dois avisos: o do serviço (resultado com regra reprovada) e o da falha do job de qualidade.
+
+1. Ver o resultado: o evento `job_falhou` do job de qualidade lista as regras reprovadas e o detalhe de cada uma; no console do Glue, a aba de qualidade da tabela (`bronze.lancamento_raw`, `silver.lancamento` ou `gold.saldo_contrato_diario`) mostra a nota e o histórico; no Step Functions, a execução para no estado do portão da camada.
+2. Se a avaliação não terminou (permissão, tempo): corrigir a causa e reexecutar o job de qualidade da camada (`--camada <camada> --dt_processamento <dia>`), ou iniciar uma nova execução do dia no orquestrador (as camadas são refeitas, o que é seguro). O dado não está sob suspeita.
+3. Se uma regra reprovou: tratar como defeito do job da camada, e não como problema da origem (a quarentena já retirou as linhas reprovadas). Corrigir, reprocessar a camada do dia e repetir a avaliação. Os dias seguintes esperam, porque a ordem entre os dias é obrigatória.
+4. Não há como pular o portão disparando o job seguinte à mão: ele confere a etapa de qualidade na tabela de controle e bloqueia.
+
+## O pipeline terminou com sucesso. O que mais olhar?
+
+Sucesso de job não prova que o dado está certo. Além dos portões de qualidade, três avisos chegam mesmo com tudo em sucesso:
+
+| Aviso | O que significa | O que fazer |
+|---|---|---|
+| Variação de volume (`...-variacao-de-volume`) | O volume do dia na silver mudou mais de 50% em relação ao dia anterior | Conferir com a origem se o arquivo veio completo (ou em dobro). O dia fechou: se o arquivo estava errado, reprocessar o dia com o arquivo certo |
+| Job perto do limite de tempo (`...-<job>-perto-do-limite-de-tempo`) | O job terminou, mas usou mais de 80% do limite | Antes do próximo dia: rever o dimensionamento (workers) ou o limite; ver o gráfico de duração no painel |
+| Linhas rejeitadas na bronze (`...-linhas-rejeitadas`) | Há linhas do arquivo fora da ingestão e, portanto, fora do saldo do dia | Olhar `bronze.lancamento_rejeitado` e decidir com a origem; se for o caso, reprocessar |
+
+No painel `saldo-contrato-<ambiente>-fechamento`, olhar todo dia: volume por camada (as três linhas devem andar juntas), fração em quarentena, duração de cada job e regras do Glue Data Quality.
+
+## A validação em homologação reprovou
+
+A esteira para antes de produção. O log do job `hml` da esteira (passo "Validar") diz o que divergiu: um número diferente da referência, uma regra do Glue Data Quality, um job que falhou, um evento que não chegou ao log ou a linhagem que não apareceu no catálogo.
+
+1. Na primeira execução, o motivo esperado é o landing de homologação vazio: enviar a amostra (`infra/bootstrap/README.md`, passo 6) e repetir a esteira.
+2. Número diferente da referência: a mudança alterou o resultado. Se era a intenção, atualizar `scripts/aws/sample_reference.json` no mesmo pull request, com o porquê; se não era, é regressão.
+3. Um job interrompido por tempo foi parado pelo script; conferir no console do Glue antes de repetir.
+4. Linhagem ausente: conferir se a role do job tem `glue:PostLineageEvent` e se o job rodou no Glue 6.1; a linhagem pode levar alguns minutos para aparecer (o tempo real não foi medido).
+
+## Aprovações de produção na esteira
+
+- **Aprovar em ordem.** Se duas execuções da esteira aguardam aprovação, aprovar a mais antiga depois da mais nova leva produção de volta ao commit antigo. Rejeitar a mais antiga e aprovar só a mais recente.
+- **Merges em sequência.** Homologação valida um commit de cada vez e guarda só um em espera; um terceiro merge cancela o segundo que esperava. O commit cancelado não é validado sozinho: vai junto no seguinte.
+- **Erro de limite de chamadas na máquina de estados.** A consulta de acompanhamento da nova tentativa do Glue não repete em caso de erro da API: a execução falha, sem fechar o dia, e pode deixar um job rodando. Conferir no console do Glue e iniciar outra execução do mesmo dia.
+- **Esteira encerrada por tempo.** Se o job de homologação for encerrado pelo limite de tempo, um job Glue pode ficar rodando; conferir no console do Glue e interromper antes de repetir.
+
+## Premissas de operação
+
+- **Um job por vez.** Não há trava contra execuções simultâneas: a DAG (`max_active_runs=1`) e o job (`max_concurrent_runs = 1`) serializam. Não disparar bronze ou silver de um dia manualmente enquanto a gold desse dia roda, nem o job de uma camada enquanto o job de qualidade dela avalia: o job de qualidade confere, antes de aprovar, se a camada foi regravada durante a avaliação, mas não há transação entre as tabelas e sobra uma janela de segundos.
+- **Um dia barrado trava os seguintes.** Como a ordem é obrigatória, um dia que não fecha (por exemplo, quarentena acima do limite) impede silver e gold dos dias posteriores até alguém decidir sobre ele.
+- **A bronze não registra etapa no controle.** Se a reingestão de um dia cair entre a gravação dos rejeitados e a da bronze, a tabela fica com a ingestão anterior do dia. O orquestrador para na falha; mas quem disparar o job de qualidade da bronze à mão nesse estado aprova a ingestão anterior. Pelo mesmo motivo, uma bronze refeita enquanto o portão da bronze avalia não é percebida por ele. Depois de uma bronze em falha, reexecute a bronze antes de qualquer outra coisa.
+- **Consumo só de dias fechados.** Um dia invalidado mantém os dados antigos nas tabelas até ser refeito; toda consulta de consumo deve fazer o join com `controle.fechamento_diario` (etapa `qualidade_gold`).
+
+## Reprocessar um dia já fechado
+
+A unicidade de `id_transacao` e o saldo acumulado dependem dos dias anteriores. Por isso:
+
+1. Reprocessar o dia D **invalida D e todos os dias seguintes** (as etapas saem do controle).
+2. É preciso refazer **os seis passos (bronze, silver e gold, cada uma com o seu portão de qualidade), dia a dia, em ordem**, de D até o dia mais recente.
+3. Os jobs impõem a ordem: fora de ordem, bloqueiam com a mensagem do dia pendente.
+   - A avaliação do Glue Data Quality olha só o dia avaliado: as partições antigas dos dias seguintes, que continuam nas tabelas até serem refeitas, não interferem.
+   - Reavaliar a qualidade de um dia antigo (rodar o job de qualidade à mão) também reabre o portão desse dia e invalida as etapas seguintes dele e dos dias posteriores. Só faça isso se a intenção for reprocessar.
+4. Enquanto isso, os dias de D em diante não aparecem como fechados.
+
+Local:
+```
+make dia DIA=2026-08-21     # os seis passos do dia
+make dia DIA=2026-08-22
+```
+Na AWS, pelo Step Functions: iniciar uma execução da máquina de estados `saldo-contrato-<ambiente>-fechamento-diario` com a entrada `{"dt_processamento": "AAAA-MM-DD"}`, um dia por vez, em ordem (console do Step Functions, ou `aws stepfunctions start-execution --state-machine-arn <saída maquina_de_estados> --input '{"dt_processamento":"AAAA-MM-DD"}'`). Se terminar sem sucesso, chega um alerta; o estado em que parou diz o motivo (a falha de uma camada ou o portão de qualidade que não aprovou).
+
+No Airflow (local, com `make airflow-local AMBIENTE=<ambiente> PERFIL=<perfil>`, ou num MWAA): disparar a DAG com `{"dt_processamento": "AAAA-MM-DD"}`, um dia por vez, em ordem. Informe sempre o dia: um disparo manual sem ele processa o dia do próprio disparo, no horário de Brasília.
+
+A DAG só tem agendamento se a variável `SALDO_AGENDAMENTO` estiver definida no ambiente do Airflow (num MWAA de produção, `0 22 * * *`). No Airflow local ela não é definida: despausar a DAG não cria nenhuma execução. Com agendamento, ao despausar a DAG o Airflow pode criar na hora uma execução para o horário agendado mais recente (comportamento não exercitado no Airflow 3); ative depois das 22:00 ou com o arquivo do dia anterior já no landing, senão a bronze falha por não encontrar a pasta do dia.
+
+A DAG chama os jobs `saldo-contrato-<ambiente>-<camada>` e, depois de cada um, o job `saldo-contrato-<ambiente>-qualidade` com a camada; o ambiente vem da variável `SALDO_AMBIENTE_AWS` (no Airflow local, o `AMBIENTE` do `make`; num MWAA, o script de inicialização). Sem ela, a DAG não é importada.
+
+Custo: em produção, cada dia de atraso a refazer custa uma execução completa (~20 DPU-hora, estimativa).
+
+## Desfazer uma publicação errada
+
+Cada escrita é um snapshot Iceberg. Para voltar uma tabela ao estado anterior:
+
+```
+make sql Q="SELECT snapshot_id, committed_at, operation FROM glue_catalog.gold.saldo_contrato_diario.snapshots ORDER BY committed_at"
+make sql Q="CALL glue_catalog.system.rollback_to_snapshot('gold.saldo_contrato_diario', <snapshot_id>)"
+```
+
+Depois, remover a conclusão do dia no controle (ou simplesmente reprocessar o dia, que já faz isso).
+
+Na AWS, com a manutenção automática das tabelas ligada, os snapshots são guardados por 7 dias (`snapshots_retencao_dias`): é essa a janela para voltar a uma versão anterior ou consultá-la. Depois disso, a correção é reprocessar o dia a partir da bronze.
+
+## Demonstração do bloqueio (circuit breaker)
+
+```
+make demo                                   # três dias fechados
+make silver DIA=2026-08-22 LIMITE=0.01      # bloqueia: 7,9% em quarentena contra limite de 1%
+make sql Q="SELECT * FROM glue_catalog.controle.fechamento_diario ORDER BY 1, 2"   # nada mudou
+```
+
+Bloqueio por ordem (um dia anterior é reingerido; os dias seguintes deixam de valer):
+
+```
+make bronze DIA=2026-08-21     # reingestão: invalida os dias 21 e 22
+make gold DIA=2026-08-22       # bloqueia: "Silver de 2026-08-22 não está concluída"
+make silver DIA=2026-08-21     # bloqueia: "A bronze de 2026-08-21 não tem a avaliação de qualidade aprovada"
+make dia DIA=2026-08-22        # a bronze passa; a silver bloqueia: "Dia(s) anterior(es) sem silver concluída: 2026-08-21"
+make dia DIA=2026-08-21 && make dia DIA=2026-08-22     # refaz em ordem: volta ao mesmo resultado
+```
+
+Portão de qualidade (uma tabela alterada por fora dos jobs é barrada pela avaliação):
+
+```
+make sql Q="UPDATE glue_catalog.gold.saldo_contrato_diario SET vl_movimento_dia = vl_movimento_dia + 1 WHERE dt_referencia = DATE'2026-08-22'"
+make qualidade CAMADA=gold DIA=2026-08-22     # reprova a regra "movimento = créditos − débitos"; o dia 22 deixa de estar fechado
+make gold DIA=2026-08-22 && make qualidade CAMADA=gold DIA=2026-08-22     # regrava a gold, avalia e fecha de novo
+```

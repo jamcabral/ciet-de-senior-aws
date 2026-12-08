@@ -1,0 +1,256 @@
+# O que a role de deploy pode fazer. Tudo o que o módulo principal (infra/pipeline) cria tem o
+# prefixo "saldo-contrato-<ambiente>"; a role só mexe em recursos com esse prefixo.
+#
+# PONTO DE PARTIDA, ainda não exercitado numa conta real. O Prescriptive Guidance manda começar
+# restrito e abrir conforme a necessidade: no primeiro plan/apply, o que faltar aparece como
+# AccessDenied e entra aqui; depois, o IAM Access Analyzer gera a política a partir do que a
+# role de fato chamou (CloudTrail), para apertar o que sobrou.
+locals {
+  regiao_conta = "${var.regiao}:${var.conta_id}"
+  camadas      = ["bronze", "silver", "gold", "controle"]
+  # Nomes dos buckets criados por infra/pipeline (storage.tf).
+  buckets_do_pipeline = ["${local.prefixo}-dados-${var.conta_id}", "${local.prefixo}-artefatos-${var.conta_id}"]
+  # ARN montado pelo nome (e não lido do recurso) para a política ser conhecida já no plano.
+  arn_estado = "${local.arn}:s3:::${local.prefixo}-tfstate-${var.conta_id}"
+}
+
+data "aws_iam_policy_document" "deploy_infra" {
+  statement {
+    sid     = "EstadoDoTerraform"
+    actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"] # DeleteObject: arquivo de bloqueio (.tflock)
+    # Só o estado do módulo principal. O estado desta base fica em outra chave (base/...), fora
+    # do alcance da role de deploy.
+    resources = [
+      "${local.arn_estado}/saldo-contrato/${var.ambiente}/terraform.tfstate",
+      "${local.arn_estado}/saldo-contrato/${var.ambiente}/terraform.tfstate.tflock",
+    ]
+  }
+  statement {
+    sid       = "ListarEstado"
+    actions   = ["s3:ListBucket"]
+    resources = [local.arn_estado]
+  }
+
+  # Só os dois buckets do pipeline, pelo nome. O bucket do estado tem o mesmo prefixo e fica
+  # de fora: nele a role só alcança as duas chaves do statement "EstadoDoTerraform".
+  statement {
+    sid     = "BucketsDoPipeline"
+    actions = ["s3:*"]
+    resources = flatten([
+      for bucket in local.buckets_do_pipeline : ["${local.arn}:s3:::${bucket}", "${local.arn}:s3:::${bucket}/*"]
+    ])
+  }
+
+  # Criar chave e apelido não aceita restrição por nome; as demais ações de KMS valem para as
+  # chaves da conta (a chave do domínio é a única criada pelo pipeline).
+  statement {
+    sid = "ChaveDoDominio"
+    actions = [
+      "kms:CreateKey", "kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias", "kms:ListAliases",
+      "kms:DescribeKey", "kms:GetKeyPolicy", "kms:PutKeyPolicy", "kms:GetKeyRotationStatus",
+      "kms:EnableKeyRotation", "kms:ListResourceTags", "kms:TagResource", "kms:UntagResource",
+      "kms:ScheduleKeyDeletion", "kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey*",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid = "CatalogoDoPipeline"
+    actions = [
+      "glue:CreateDatabase", "glue:UpdateDatabase", "glue:DeleteDatabase", "glue:GetDatabase",
+      "glue:GetDatabases", "glue:GetTable", "glue:GetTables",
+      "glue:GetTags", "glue:TagResource", "glue:UntagResource",
+    ]
+    resources = concat(
+      ["${local.arn}:glue:${local.regiao_conta}:catalog"],
+      [for c in local.camadas : "${local.arn}:glue:${local.regiao_conta}:database/${c}"],
+      [for c in local.camadas : "${local.arn}:glue:${local.regiao_conta}:table/${c}/*"],
+    )
+  }
+
+  statement {
+    sid = "JobsERegrasDeQualidade"
+    actions = [
+      "glue:CreateJob", "glue:UpdateJob", "glue:DeleteJob", "glue:GetJob", "glue:GetJobs",
+      "glue:CreateDataQualityRuleset", "glue:UpdateDataQualityRuleset", "glue:DeleteDataQualityRuleset",
+      "glue:GetDataQualityRuleset", "glue:ListDataQualityRulesets",
+      "glue:GetTags", "glue:TagResource", "glue:UntagResource",
+    ]
+    resources = [
+      "${local.arn}:glue:${local.regiao_conta}:job/${local.prefixo}-*",
+      "${local.arn}:glue:${local.regiao_conta}:dataQualityRuleset/*",
+    ]
+  }
+
+  # Só em homologação: a esteira roda os jobs (inclusive o de qualidade, que é quem pede a
+  # avaliação ao Glue Data Quality) e limpa as tabelas da validação anterior
+  # (scripts/aws/validate_hml.py). Em produção quem roda os jobs é a máquina de estados ou o Airflow.
+  dynamic "statement" {
+    for_each = var.ambiente == "hml" ? [1] : []
+    content {
+      sid = "ValidacaoEmHomologacao"
+      actions = [
+        "glue:StartJobRun", "glue:GetJobRun", "glue:GetJobRuns", "glue:BatchStopJobRun",
+        "glue:DeleteTable",
+        "glue:GetLineageNode", # a validação confere se a linhagem das tabelas chegou ao catálogo
+      ]
+      resources = concat(
+        [
+          "${local.arn}:glue:${local.regiao_conta}:job/${local.prefixo}-*",
+          "${local.arn}:glue:${local.regiao_conta}:catalog",
+        ],
+        [for c in local.camadas : "${local.arn}:glue:${local.regiao_conta}:database/${c}"],
+        [for c in local.camadas : "${local.arn}:glue:${local.regiao_conta}:table/${c}/*"],
+      )
+    }
+  }
+
+  # Em produção, a role de deploy administra o bucket de dados mas não lê, grava nem apaga
+  # diretamente o que está dentro dele. É barreira contra acidente, não contra ataque: quem
+  # administra um bucket pelo Terraform pode mudar a política e o ciclo de vida dele, apagar um
+  # database do catálogo, e a esteira implanta o código dos jobs que leem o dado. O controle
+  # contra isso é a aprovação humana antes do apply em produção, com o plano à vista.
+  dynamic "statement" {
+    for_each = var.ambiente == "prd" ? [1] : []
+    content {
+      sid       = "SemAcessoAoDadoDeProducao"
+      effect    = "Deny"
+      actions   = ["s3:GetObject*", "s3:PutObject*", "s3:DeleteObject*"]
+      resources = ["${local.arn}:s3:::${local.prefixo}-dados-${var.conta_id}/*"]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "deploy_apoio" {
+  # Roles dos jobs e da avaliação de qualidade: a role de deploy cria e entrega ao Glue, mas só
+  # as que têm o prefixo do pipeline e só para o serviço Glue.
+  statement {
+    sid = "RolesDoPipeline"
+    actions = [
+      "iam:DeleteRole", "iam:GetRole", "iam:UpdateRole", "iam:UpdateAssumeRolePolicy",
+      "iam:TagRole", "iam:UntagRole", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
+      "iam:ListInstanceProfilesForRole", "iam:GetRolePolicy",
+    ]
+    resources = ["${local.arn}:iam::${var.conta_id}:role/${local.prefixo}-*"]
+  }
+  # Criar uma role ou mudar a permissão de uma só é aceito se a role levar o limite de permissões
+  # (permissions_boundary.tf). Sem isto, a role de deploy poderia criar uma role com permissão total e
+  # assumi-la, e as restrições desta política não valeriam nada.
+  statement {
+    sid       = "CriarEAlterarRolesSoComOLimite"
+    actions   = ["iam:CreateRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:PutRolePermissionsBoundary"]
+    resources = ["${local.arn}:iam::${var.conta_id}:role/${local.prefixo}-*"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PermissionsBoundary"
+      values   = [local.arn_limite]
+    }
+  }
+  # A role de deploy cria as roles do pipeline, mas não pode usá-las: sem isto, bastaria pôr a
+  # si mesma na confiança de uma delas e assumi-la, para agir sem as negações desta política.
+  statement {
+    sid       = "NaoAssumirAsRolesDoPipeline"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole"]
+    resources = ["${local.arn}:iam::${var.conta_id}:role/${local.prefixo}-*"]
+  }
+  statement {
+    sid       = "NaoRetirarOLimite"
+    effect    = "Deny"
+    actions   = ["iam:DeleteRolePermissionsBoundary"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "EntregarRoleAoGlue"
+    actions   = ["iam:PassRole"]
+    resources = ["${local.arn}:iam::${var.conta_id}:role/${local.prefixo}-*"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["glue.amazonaws.com", "states.amazonaws.com"]
+    }
+  }
+  # A role de deploy não pode alterar a si mesma nem a própria permissão.
+  statement {
+    sid       = "NaoMexerNaRoleDeDeploy"
+    effect    = "Deny"
+    actions   = ["iam:*"]
+    resources = ["${local.arn}:iam::${var.conta_id}:role/${local.prefixo}-deploy"]
+  }
+  # Nem alterar o limite de permissões ou qualquer outra política gerenciada.
+  statement {
+    sid       = "NaoMexerEmPoliticasGerenciadas"
+    effect    = "Deny"
+    actions   = ["iam:CreatePolicy*", "iam:DeletePolicy*", "iam:SetDefaultPolicyVersion", "iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "LogsDosJobs"
+    actions   = ["logs:*"]
+    resources = ["${local.arn}:logs:${local.regiao_conta}:log-group:/aws-glue/jobs/${local.prefixo}/*"]
+  }
+  statement {
+    sid       = "DescreverLogs"
+    actions   = ["logs:DescribeLogGroups", "logs:DescribeMetricFilters"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid = "MaquinaDeEstadosDoFechamento"
+    actions = [
+      "states:CreateStateMachine", "states:UpdateStateMachine", "states:DeleteStateMachine",
+      "states:DescribeStateMachine", "states:ListStateMachineVersions", "states:ListTagsForResource",
+      "states:TagResource", "states:UntagResource",
+    ]
+    resources = ["${local.arn}:states:${local.regiao_conta}:stateMachine:${local.prefixo}-*"]
+  }
+  statement {
+    sid       = "ValidarDefinicaoDaMaquinaDeEstados" # só confere o texto da definição; não aceita restrição por recurso
+    actions   = ["states:ValidateStateMachineDefinition"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "AlertasDoPipeline"
+    actions   = ["sns:*"]
+    resources = ["${local.arn}:sns:${local.regiao_conta}:${local.prefixo}-*"]
+  }
+  statement {
+    sid       = "RegrasDeEvento"
+    actions   = ["events:*"]
+    resources = ["${local.arn}:events:${local.regiao_conta}:rule/${local.prefixo}-*"]
+  }
+  statement {
+    sid       = "AlarmesDoPipeline"
+    actions   = ["cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:TagResource", "cloudwatch:UntagResource"]
+    resources = ["${local.arn}:cloudwatch:${local.regiao_conta}:alarm:${local.prefixo}-*"]
+  }
+}
+
+# Política gerenciada (e não embutida na role): as políticas embutidas de uma role somam no máximo
+# 10.240 caracteres, e as quatro da role de deploy passam disso. Cada gerenciada pode ter até
+# 6.144, e a role de deploy não consegue alterá-las (negação "NaoMexerEmPoliticasGerenciadas").
+resource "aws_iam_policy" "deploy_infra" {
+  name        = "${local.prefixo}-deploy-infraestrutura"
+  description = "Role de deploy: buckets, chave, catalogo, jobs e regras de qualidade do pipeline"
+  policy      = data.aws_iam_policy_document.deploy_infra.json
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_infra" {
+  role       = aws_iam_role.deploy.name
+  policy_arn = aws_iam_policy.deploy_infra.arn
+}
+
+# Política gerenciada (e não embutida na role): as políticas embutidas de uma role somam no máximo
+# 10.240 caracteres, e as quatro da role de deploy passam disso. Cada gerenciada pode ter até
+# 6.144, e a role de deploy não consegue alterá-las (negação "NaoMexerEmPoliticasGerenciadas").
+resource "aws_iam_policy" "deploy_apoio" {
+  name        = "${local.prefixo}-deploy-roles-logs-e-alertas"
+  description = "Role de deploy: roles do pipeline (com limite), logs, maquina de estados, alertas"
+  policy      = data.aws_iam_policy_document.deploy_apoio.json
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_apoio" {
+  role       = aws_iam_role.deploy.name
+  policy_arn = aws_iam_policy.deploy_apoio.arn
+}
