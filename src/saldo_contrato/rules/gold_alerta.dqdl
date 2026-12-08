@@ -6,5 +6,5 @@ Rules = [
 Analyzers = [
     RowCount,
     Mean "qt_contratos",
-    Maximum "qt_contratos"
+    StandardDeviation "qt_contratos"
 ]
