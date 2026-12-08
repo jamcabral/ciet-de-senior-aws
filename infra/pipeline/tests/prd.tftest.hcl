@@ -66,9 +66,10 @@ run "producao" {
     error_message = "O job de qualidade não repete, cabe na janela e recebe o prefixo das regras."
   }
 
-  # A janela de 4 horas: os limites dos seis passos (três camadas e três avaliações) cabem nela.
+  # A janela de 4 horas: os limites dos três jobs (cada um com o seu portão), com as duas
+  # tentativas de cada, cabem nela.
   assert {
-    condition     = sum([for c in ["bronze", "silver", "gold"] : aws_glue_job.job[c].timeout]) + 3 * aws_glue_job.job["qualidade"].timeout <= 240
+    condition     = 2 * sum([for c in ["bronze", "silver", "gold"] : aws_glue_job.job[c].timeout]) <= 240
     error_message = "A soma dos limites dos jobs não cabe na janela de 4 horas."
   }
 
@@ -83,17 +84,18 @@ run "producao" {
     error_message = "A definição da máquina de estados tem de ser JSON válido, com os nomes dos jobs do ambiente."
   }
 
-  # O portão de cada camada é o job de qualidade; a máquina de estados não chama o Glue Data
-  # Quality diretamente, e a role dela só roda jobs.
+  # O portão de cada camada roda dentro do job dela: a máquina de estados tem três passos, não
+  # chama o Glue Data Quality nem o job de qualidade, e a role dela só roda jobs.
   assert {
     condition = (
-      jsondecode(aws_sfn_state_machine.fechamento.definition).States["qualidade da silver"].Parameters.JobName == "saldo-contrato-prd-qualidade" &&
-      jsondecode(aws_sfn_state_machine.fechamento.definition).States["qualidade da silver"].Parameters.Arguments["--camada"] == "silver" &&
-      jsondecode(aws_sfn_state_machine.fechamento.definition).States["qualidade da gold"].Next == "dia fechado" &&
+      jsondecode(aws_sfn_state_machine.fechamento.definition).States["bronze"].Next == "silver" &&
+      jsondecode(aws_sfn_state_machine.fechamento.definition).States["silver"].Next == "gold" &&
+      jsondecode(aws_sfn_state_machine.fechamento.definition).States["gold"].Next == "dia fechado" &&
       !strcontains(aws_sfn_state_machine.fechamento.definition, "DataQuality") &&
+      !strcontains(aws_sfn_state_machine.fechamento.definition, "-qualidade") &&
       [for s in data.aws_iam_policy_document.orquestracao.statement : s.sid] == ["RodarOsJobsDoPipeline"]
     )
-    error_message = "O portão de qualidade na máquina de estados é o job de qualidade, e a role dela só roda jobs."
+    error_message = "A máquina de estados roda bronze, silver e gold; o portão é do job de cada camada."
   }
 
   assert {

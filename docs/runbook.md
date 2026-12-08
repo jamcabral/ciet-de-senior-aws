@@ -17,7 +17,7 @@ make sql Q="SELECT * FROM glue_catalog.controle.fechamento_diario ORDER BY dt_re
 | Só `qualidade_bronze` | Bronze ingerida e aprovada; a silver não rodou, falhou ou foi bloqueada |
 | Nenhuma linha | Nada rodou, a bronze não foi avaliada, ou o dia foi invalidado por reprocessamento de um dia anterior |
 
-A sequência de um dia é sempre: bronze → `qualidade_bronze` → silver → `qualidade_silver` → gold → `qualidade_gold`.
+A sequência de um dia é sempre: bronze → silver → gold. Cada job termina no portão de qualidade da sua camada e grava a etapa `qualidade_<camada>`.
 
 Na AWS, a mesma consulta roda num job Spark ou no Redshift (o Athena não lê Iceberg V3).
 
@@ -69,10 +69,10 @@ O job da silver bloqueia e **não grava nada**; os dias já fechados continuam f
 
 Este procedimento e o seguinte descrevem peças que nunca rodaram na AWS; os passos no console são os esperados, não os conferidos.
 
-Depois de cada camada, o job de qualidade pede ao Glue Data Quality a avaliação da tabela da camada. É um portão: reprovada a bronze, a silver não roda; reprovada a silver, a gold não roda; reprovada a gold, o dia não fecha. Chegam dois avisos: o do serviço (resultado com regra reprovada) e o da falha do job de qualidade.
+No fim do job de cada camada, o próprio job avalia o dia com o Glue Data Quality. É um portão: reprovada a bronze, a silver não roda; reprovada a silver, a gold não roda; reprovada a gold, o dia não fecha. Chegam dois avisos: o do serviço (resultado com regra reprovada) e o da falha do job da camada. Como os jobs de camada têm uma nova tentativa no Glue, a falha só é definitiva depois da segunda execução.
 
-1. Ver o resultado: o evento `job_falhou` do job de qualidade lista as regras reprovadas e o detalhe de cada uma; no console do Glue, a aba de qualidade da tabela (`bronze.lancamento_raw`, `silver.lancamento` ou `gold.saldo_contrato_diario`) mostra a nota e o histórico; no Step Functions, a execução para no estado do portão da camada.
-2. Se a avaliação não terminou (permissão, tempo): corrigir a causa e reexecutar o job de qualidade da camada (`--camada <camada> --dt_processamento <dia>`), ou iniciar uma nova execução do dia no orquestrador (as camadas são refeitas, o que é seguro). O dado não está sob suspeita.
+1. Ver o resultado: o evento `job_falhou` do job da camada lista as regras reprovadas e o detalhe de cada uma; no console do Glue, a aba de qualidade da tabela (`bronze.lancamento_raw`, `silver.lancamento` ou `gold.saldo_contrato_diario`) mostra a nota e o histórico; no Step Functions, a execução para no estado do portão da camada.
+2. Se a avaliação não terminou (permissão, tempo): corrigir a causa e rodar o job de reavaliação (`<prefixo>-qualidade`, com `--camada <camada> --dt_processamento <dia>`), ou iniciar uma nova execução do dia no orquestrador (as camadas são refeitas, o que é seguro). O dado não está sob suspeita.
 3. Se uma regra reprovou: tratar como defeito do job da camada, e não como problema da origem (a quarentena já retirou as linhas reprovadas). Corrigir, reprocessar a camada do dia e repetir a avaliação. Os dias seguintes esperam, porque a ordem entre os dias é obrigatória.
 4. Não há como pular o portão disparando o job seguinte à mão: ele confere a etapa de qualidade na tabela de controle e bloqueia.
 
@@ -114,6 +114,19 @@ aws s3 sync /tmp/landing s3://<bucket de dados de hml>/landing/ --profile <perfi
 
 Subir o volume em degraus (1, 32, 320 agências) e olhar o custo de cada execução antes do degrau seguinte: as 320 agências são ~50 GB por dia. O Glue cobra por máquina ligada (DPU-hora), não por giga.
 
+## Estatísticas de coluna das tabelas de consumo
+
+O Glue Data Catalog calcula o número de valores distintos de cada coluna de uma tabela Iceberg e grava junto da tabela; os motores de consulta (o Redshift, por exemplo) usam isso para planejar. Gerar depois de um fechamento, para as tabelas que serão consultadas:
+
+```bash
+aws glue start-column-statistics-task-run --database-name gold --table-name saldo_contrato_diario \
+  --role <saída role_de_estatisticas do Terraform>
+aws glue get-column-statistics-task-runs --database-name gold --table-name saldo_contrato_diario \
+  --query 'ColumnStatisticsTaskRuns[0].[Status,DPUSeconds,ErrorMessage]'
+```
+
+A tarefa roda no Glue e é cobrada por DPU; em tabela Iceberg não há amostragem, ela lê a tabela inteira. As estatísticas aparecem na aba *Column statistics* da tabela.
+
 ## O deploy da esteira falhou no Lake Formation
 
 `ConcurrentModificationException` ou `Database ... not found` ao criar uma inclusão (opt-in): o Lake Formation recusa inclusões simultâneas e demora alguns segundos para enxergar um database novo. A esteira já aplica um recurso de cada vez por isso. Se ainda acontecer, repetir a esteira: o Terraform continua de onde parou, sem refazer o que já existe.
@@ -139,7 +152,7 @@ Subir o volume em degraus (1, 32, 320 agências) e olhar o custo de cada execuç
 A unicidade de `id_transacao` e o saldo acumulado dependem dos dias anteriores. Por isso:
 
 1. Reprocessar o dia D **invalida D e todos os dias seguintes** (as etapas saem do controle).
-2. É preciso refazer **os seis passos (bronze, silver e gold, cada uma com o seu portão de qualidade), dia a dia, em ordem**, de D até o dia mais recente.
+2. É preciso refazer **os três jobs (bronze, silver e gold, cada um com o seu portão de qualidade), dia a dia, em ordem**, de D até o dia mais recente.
 3. Os jobs impõem a ordem: fora de ordem, bloqueiam com a mensagem do dia pendente.
    - A avaliação do Glue Data Quality olha só o dia avaliado: as partições antigas dos dias seguintes, que continuam nas tabelas até serem refeitas, não interferem.
    - Reavaliar a qualidade de um dia antigo (rodar o job de qualidade à mão) também reabre o portão desse dia e invalida as etapas seguintes dele e dos dias posteriores. Só faça isso se a intenção for reprocessar.
@@ -147,7 +160,7 @@ A unicidade de `id_transacao` e o saldo acumulado dependem dos dias anteriores. 
 
 Local:
 ```
-make dia DIA=2026-08-21     # os seis passos do dia
+make dia DIA=2026-08-21     # os três jobs do dia
 make dia DIA=2026-08-22
 ```
 Na AWS, pelo Step Functions: iniciar uma execução da máquina de estados `saldo-contrato-<ambiente>-fechamento-diario` com a entrada `{"dt_processamento": "AAAA-MM-DD"}`, um dia por vez, em ordem (console do Step Functions, ou `aws stepfunctions start-execution --state-machine-arn <saída maquina_de_estados> --input '{"dt_processamento":"AAAA-MM-DD"}'`). Se terminar sem sucesso, chega um alerta; o estado em que parou diz o motivo (a falha de uma camada ou o portão de qualidade que não aprovou).

@@ -18,7 +18,7 @@ assert not dagbag.import_errors, f"Erros de importação: {dagbag.import_errors}
 assert "fin_saldo_contrato_diario" in dagbag.dags, "DAG fin_saldo_contrato_diario não encontrada"
 dag = dagbag.dags["fin_saldo_contrato_diario"]
 
-ORDEM = ["bronze", "qualidade_bronze", "silver", "qualidade_silver", "gold", "qualidade_gold"]
+ORDEM = ["bronze", "silver", "gold"]
 assert [t.task_id for t in dag.topological_sort()] == ORDEM
 # Sequência linear: cada tarefa depende só da anterior, e só roda se ela terminar bem.
 for anterior, tarefa in zip([None, *ORDEM], ORDEM, strict=False):
@@ -26,21 +26,12 @@ for anterior, tarefa in zip([None, *ORDEM], ORDEM, strict=False):
     assert dag.get_task(tarefa).trigger_rule == "all_success"
 assert all(t.deferrable is False for t in dag.tasks)  # adiadas, as tarefas contornariam a subclasse
 
-# Portão de qualidade depois de cada camada: o mesmo job Glue, com a camada a avaliar. É o job
-# que chama o AWS Glue Data Quality e registra a aprovação; a DAG só o dispara e espera.
+# O portão de qualidade de cada camada roda dentro do job dela (AWS Glue Data Quality, no mesmo
+# cluster): não há tarefa de qualidade à parte. Regra reprovada = job em falha = tarefa em falha.
 classe_com_nova_tentativa = type(dag.get_task("bronze"))
 assert classe_com_nova_tentativa.__name__ == "GlueJobComNovaTentativa"
-for camada in ("bronze", "silver", "gold"):
-    portao = dag.get_task(f"qualidade_{camada}")
-    assert portao.job_name == "saldo-contrato-dev-qualidade", portao.job_name
-    assert portao.script_args.keys() == {"--dt_processamento", "--camada"}
-    assert portao.script_args["--camada"] == camada
-    # O job de qualidade não tem nova tentativa no Glue: operador padrão, falha na hora.
-    assert type(portao) is GlueJobOperator
-    assert portao.execution_timeout == timedelta(minutes=14)
-    assert (
-        portao.script_args["--dt_processamento"] == dag.get_task("bronze").script_args["--dt_processamento"]
-    )
+assert issubclass(classe_com_nova_tentativa, GlueJobOperator)
+assert not [t.task_id for t in dag.tasks if "qualidade" in t.task_id]
 
 # O agendamento vem da variável SALDO_AGENDAMENTO (o make dag-test define a de produção).
 assert dag.schedule == "0 22 * * *", dag.schedule
@@ -60,7 +51,7 @@ for tarefa in dag.tasks:
 
 # Pior caso da janela: o limite de cada tarefa já cobre as duas tentativas do job no Glue.
 pior_caso = sum((t.execution_timeout for t in dag.tasks), timedelta())
-assert pior_caso == timedelta(minutes=237), pior_caso
+assert pior_caso == timedelta(minutes=195), pior_caso
 assert pior_caso <= dag.dagrun_timeout, f"pior caso {pior_caso} estoura a janela {dag.dagrun_timeout}"
 
 
@@ -102,22 +93,6 @@ assert executar_com_falha_na_primeira(repete=False) == (None, [])  # sem nova te
 assert executar_com_falha_na_primeira(repete=True, nova_falha=True) == (None, ["jr_1_attempt_1"])
 # Falha antes de o job ser iniciado: não acompanha execução nenhuma.
 assert executar_com_falha_na_primeira(repete=True, run_id=None) == (None, [])
-
-
-# O portão de qualidade usa o operador padrão: a falha do job é a falha da tarefa, sem procurar
-# uma nova tentativa que o Glue não fará.
-def executar_portao_com_falha():
-    portao = dag.get_task("qualidade_silver")
-    falso = _GlueFalso(repete=True)
-    portao.hook = falso
-    with mock.patch.object(GlueJobOperator, "execute", side_effect=AirflowException("qualidade reprovada")):
-        try:
-            portao.execute({})
-        except AirflowException as erro:
-            return str(erro), falso.acompanhadas
-
-
-assert executar_portao_com_falha() == ("qualidade reprovada", [])
 
 
 def dia_processado(data_logica, conf=None, disparo=None):

@@ -51,7 +51,7 @@ data "aws_iam_policy_document" "job" {
   }
 
   dynamic "statement" {
-    for_each = var.registrar_eventos_spark ? [1] : []
+    for_each = var.registrar_eventos_spark && each.key != "consumo" ? [1] : []
     content {
       sid       = "GravarEventosDoSpark"
       actions   = ["s3:PutObject", "s3:GetObject"]
@@ -152,10 +152,10 @@ data "aws_iam_policy_document" "job" {
       resources = ["${local.arn_catalogo}:dataQualityRuleset/*"]
     }
   }
-  # Com o transform (motor_qualidade = transform), é o próprio job que publica o resultado e as
-  # métricas da avaliação no Glue Data Quality.
+  # O portão de qualidade roda dentro do job de cada camada (transform do Glue Data Quality): é o
+  # próprio job que publica o resultado e as métricas da avaliação. A role de consumo não avalia.
   dynamic "statement" {
-    for_each = each.key == "qualidade" ? [1] : []
+    for_each = each.key != "consumo" ? [1] : []
     content {
       sid       = "PublicarOResultadoDaAvaliacao"
       actions   = ["glue:PublishDataQuality"]
@@ -163,7 +163,7 @@ data "aws_iam_policy_document" "job" {
     }
   }
   dynamic "statement" {
-    for_each = each.key == "qualidade" ? [1] : []
+    for_each = each.key != "consumo" ? [1] : []
     content {
       sid       = "MetricasDaAvaliacao"
       actions   = ["cloudwatch:PutMetricData"]

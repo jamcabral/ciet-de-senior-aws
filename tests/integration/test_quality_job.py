@@ -26,35 +26,70 @@ def _silver(c, dia):
     silver_job.executar(c.argv(dia, caminho_cosif=c.caminho_cosif))
 
 
-def test_cada_avaliacao_aprovada_libera_a_etapa_seguinte_e_a_da_gold_fecha_o_dia(spark, um_dia, capsys):
+def test_cada_job_termina_no_portao_da_sua_camada_e_o_da_gold_fecha_o_dia(spark, um_dia, capsys):
+    """O portão roda dentro do job de cada camada: não há passo de qualidade à parte."""
     ingerir(um_dia, D1)
     assert control.dias_concluidos(spark, control.QUALIDADE_BRONZE) == {DIA1}
     _silver(um_dia, D1)
-    avaliar(um_dia, D1, "silver")
-    gold_job.executar(um_dia.argv(D1))
-    assert control.dias_concluidos(spark, control.GOLD) == {DIA1}
-    assert control.dias_concluidos(spark, control.FECHAMENTO) == set()  # gold gravada, dia ainda aberto
+    assert control.dias_concluidos(spark, control.QUALIDADE_SILVER) == {DIA1}
+    assert control.dias_concluidos(spark, control.FECHAMENTO) == set()  # silver aprovada, dia ainda aberto
 
     capsys.readouterr()
-    avaliar(um_dia, D1, "gold")
+    gold_job.executar(um_dia.argv(D1))
+    assert control.dias_concluidos(spark, control.GOLD) == {DIA1}
     assert control.dias_concluidos(spark, control.FECHAMENTO) == {DIA1}
     eventos = [json.loads(linha) for linha in capsys.readouterr().out.splitlines() if linha.startswith("{")]
     assert [e["evento"] for e in eventos] == [
         "job_iniciado",
-        "qualidade_avaliada",
+        "dia_anterior",
+        "totais_de_controle",
+        "portao_de_qualidade",
         "alerta_de_qualidade",  # o cenário tem menos de 3 contratos por conta: avisa e não bloqueia
         "dia_fechado",
         "job_concluido",
     ]
-    assert eventos[1]["regras"] == 12 and eventos[1]["regras_reprovadas"] == 0
+    assert eventos[3]["regras"] == 12 and eventos[3]["regras_reprovadas"] == 0
+    assert eventos[-1]["regras_de_qualidade"] == 12
+
+
+def test_reavaliacao_avulsa_registra_os_mesmos_eventos_do_job_de_qualidade(spark, um_dia, capsys):
+    ingerir(um_dia, D1)
+    _silver(um_dia, D1)
+    gold_job.executar(um_dia.argv(D1))
+    capsys.readouterr()
+    avaliar(um_dia, D1, "gold")
+    eventos = [json.loads(linha) for linha in capsys.readouterr().out.splitlines() if linha.startswith("{")]
+    assert [e["evento"] for e in eventos] == [
+        "job_iniciado",
+        "qualidade_avaliada",
+        "alerta_de_qualidade",
+        "dia_fechado",
+        "job_concluido",
+    ]
+    assert control.dias_concluidos(spark, control.FECHAMENTO) == {DIA1}
 
 
 def test_gold_sem_a_silver_avaliada_e_bloqueada(spark, um_dia):
     ingerir(um_dia, D1)
     _silver(um_dia, D1)
+    control.invalidar_a_partir_de(spark, DIA1, control.QUALIDADE_SILVER)  # a aprovação deixou de valer
     with pytest.raises(gold_job.ErroDeFechamento, match="não tem a avaliação de qualidade aprovada"):
         gold_job.executar(um_dia.argv(D1))
     assert spark.table(gold_job.SALDO_CONTRATO).count() == 0  # a tabela é criada, nada é gravado
+
+
+def test_regra_reprovada_no_portao_falha_o_job_e_nao_libera_a_etapa_seguinte(spark, um_dia, monkeypatch):
+    """Portão dentro do job: a silver é gravada, mas a etapa de qualidade não é concluída."""
+    ingerir(um_dia, D1)
+    reprovado = ([("ColumnValues \"valor_lancamento\" > 0", False, "1 fora da regra")], [])
+    monkeypatch.setattr(quality_gate, "avaliar_local", lambda *a: reprovado)
+    with pytest.raises(quality_gate.QualidadeReprovada, match="reprovada em 1 regra"):
+        _silver(um_dia, D1)
+    assert control.dias_concluidos(spark, control.SILVER) == {DIA1}
+    assert control.dias_concluidos(spark, control.QUALIDADE_SILVER) == set()
+    monkeypatch.undo()
+    with pytest.raises(gold_job.ErroDeFechamento, match="avaliação de qualidade"):
+        gold_job.executar(um_dia.argv(D1))
 
 
 def test_silver_reprovada_nao_libera_a_gold(spark, um_dia, capsys):
@@ -138,13 +173,16 @@ def test_camada_regravada_por_outra_execucao_durante_a_avaliacao_nao_e_aprovada(
 
     def avalia_e_a_silver_roda_de_novo(sessao, camada, dia):
         resultado = original(sessao, camada, dia)
+        monkeypatch.setattr(quality_gate, "avaliar_local", original)  # a nova silver avalia normalmente
         _silver(um_dia, D1)
         return resultado
 
     monkeypatch.setattr(quality_gate, "avaliar_local", avalia_e_a_silver_roda_de_novo)
     with pytest.raises(quality_gate.QualidadeReprovada, match="refeita durante a avaliação"):
         avaliar(um_dia, D1, "silver")
-    assert control.dias_concluidos(spark, control.QUALIDADE_SILVER) == set()
+    # A aprovação que vale é a da execução que regravou (o portão do próprio job), não a desta
+    # reavaliação, que olhou o conteúdo antigo.
+    assert control.dias_concluidos(spark, control.QUALIDADE_SILVER) == {DIA1}
     assert control.dias_concluidos(spark, control.SILVER) == {DIA1}
 
 

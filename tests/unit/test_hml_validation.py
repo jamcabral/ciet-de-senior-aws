@@ -187,7 +187,9 @@ def test_referencia_tem_o_numero_de_regras_de_cada_arquivo_dqdl():
     regras = Path(__file__).resolve().parents[2] / "src" / "saldo_contrato" / "rules"
     for camada in ("bronze", "silver", "gold"):
         texto = (regras / f"{camada}.dqdl").read_text(encoding="utf-8")
-        quantidade = len([linha for linha in texto.splitlines()[1:-1] if linha.strip()])
+        # Só o bloco Rules: o bloco Analyzers (estatísticas para anomalias) não é regra.
+        do_bloco = texto.split("Analyzers", 1)[0].strip().splitlines()[1:-1]
+        quantidade = len([linha for linha in do_bloco if linha.strip()])
         for dia in DIAS:
             assert REFERENCIA[dia][f"qualidade_{camada}"] == {
                 "camada": camada, "regras": quantidade, "regras_reprovadas": 0

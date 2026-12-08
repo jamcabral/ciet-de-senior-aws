@@ -122,13 +122,22 @@ docker run --rm -v $HOME/.aws:/root/.aws:ro -e AWS_PROFILE=<perfil da conta de h
 
 A esteira não depende da amostra: ela só implanta. A amostra serve para rodar os jobs em homologação à mão (`docs/runbook.md`, "Conferir uma mudança em homologação com dados").
 
-### 7. Linhagem consultável por SQL (uma vez por conta, opcional)
+### 7. Linhagem e execuções dos jobs consultáveis por SQL (uma vez por conta, opcional)
 
 No Glue 6.1 os jobs enviam a linhagem ao Glue Data Catalog sem nenhuma configuração: ela aparece na aba *Lineage* de cada tabela e pela API (`aws glue get-lineage-node --identifier <ARN da tabela>`). Para consultá-la também por SQL, numa tabela de sistema, quem administra a conta liga a exportação:
 
 ```bash
 aws glue put-data-catalog-export-configuration --lineage S3TablesExport=ENABLED
 ```
+
+Para ter também o histórico de execuções dos jobs em SQL (situação, duração, consumo e erro de cada execução, na tabela de sistema `job_runs` do Glue; só para jobs no Glue 6.1 em diante):
+
+```bash
+aws glue update-system-table --system-table-type GLUE_JOB_RUNS --action ENABLE
+aws glue get-system-table --system-table-type GLUE_JOB_RUNS   # até Status = ACTIVE
+```
+
+A entrega dos dados é gratuita; paga-se o armazenamento no S3 Tables. A tabela é gerenciada pela AWS.
 
 ### 8. Segunda etapa da governança (depois do primeiro fechamento em produção)
 

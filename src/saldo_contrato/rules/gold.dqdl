@@ -12,3 +12,9 @@ Rules = [
     ColumnValues "qt_lancamentos" >= 0,
     CustomSql "select count(*) from primary where vl_movimento_dia <> vl_creditos - vl_debitos" = 0
 ]
+
+Analyzers = [
+    RowCount,
+    Sum "vl_movimento_dia",
+    Sum "vl_saldo_acumulado"
+]

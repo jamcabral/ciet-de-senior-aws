@@ -2,3 +2,9 @@ Rules = [
     CustomSql "select count(*) from primary cross join (select percentile(qt_contratos, 0.25) as q1, percentile(qt_contratos, 0.75) as q3 from primary) as quartis where qt_contratos > q3 + 1.5 * (q3 - q1)" = 0,
     CustomSql "select count(*) from (select avg(qt_contratos) as media from primary) as resumo where media < 3 or media > 5" = 0
 ]
+
+Analyzers = [
+    RowCount,
+    Mean "qt_contratos",
+    Maximum "qt_contratos"
+]

@@ -1,15 +1,14 @@
 """DAG do fechamento diário de saldo por contrato (Amazon MWAA).
 
-bronze -> qualidade_bronze -> silver -> qualidade_silver -> gold -> qualidade_gold, um dia por
-execução. A DAG só orquestra: dispara os jobs Glue na ordem e espera cada um terminar. Regras
-de negócio, quarentena e idempotência ficam nos jobs; a nova tentativa em caso de falha é do
-próprio job Glue (max_retries = 1 no Terraform); alertas ficam no EventBridge/CloudWatch
-(Terraform).
+bronze -> silver -> gold, um dia por execução. A DAG só orquestra: dispara os jobs Glue na ordem e
+espera cada um terminar. Regras de negócio, quarentena e idempotência ficam nos jobs; a nova
+tentativa em caso de falha é do próprio job Glue (max_retries = 1 no Terraform); alertas ficam no
+EventBridge/CloudWatch (Terraform).
 
-Depois de cada camada roda o job de qualidade, que pede ao AWS Glue Data Quality a avaliação
-da tabela da camada (regras em DQDL) e, se todas as regras passam, registra a aprovação na
-tabela de controle. É um portão: com regra reprovada, ou se a avaliação falhar, a tarefa falha,
-a camada seguinte não roda e sai um alerta. O dia só está fechado depois de qualidade_gold.
+O portão de qualidade de cada camada roda dentro do job dela: depois de gravar, o job avalia o
+dia com o AWS Glue Data Quality (regras em DQDL, no mesmo cluster) e, se todas as regras passam,
+registra a aprovação na tabela de controle. Com regra reprovada o job falha, a tarefa falha, a
+camada seguinte não roda e sai um alerta. O dia só está fechado quando a gold é aprovada.
 O portão não depende desta DAG: sem a aprovação registrada, o job seguinte se recusa a rodar.
 
 Agendamento: só existe se a variável SALDO_AGENDAMENTO estiver definida (num MWAA de produção,
@@ -95,7 +94,7 @@ class GlueJobComNovaTentativa(GlueJobOperator):
 
 with DAG(
     dag_id="fin_saldo_contrato_diario",
-    description="Fechamento diário do saldo por contrato: bronze, silver e gold, com portão de qualidade",
+    description="Fechamento diário do saldo por contrato: bronze, silver e gold, cada um com o seu portão",
     schedule=AGENDAMENTO,
     start_date=pendulum.datetime(2026, 8, 20, tz=FUSO),
     user_defined_filters={"dia_em_brasilia": dia_em_brasilia},
@@ -113,33 +112,23 @@ with DAG(
     tags=["financas", "contabilidade", "saldo-contrato"],
 ) as dag:
 
-    def tarefa_glue(operador, tarefa: str, job: str, limite: timedelta, **argumentos) -> GlueJobOperator:
-        return operador(
-            task_id=tarefa,
-            job_name=f"{PREFIXO_JOBS}-{job}",
+    def camada(nome: str, limite: timedelta) -> GlueJobOperator:
+        return GlueJobComNovaTentativa(
+            task_id=nome,
+            job_name=f"{PREFIXO_JOBS}-{nome}",
             # Os demais argumentos (warehouse, caminhos, limites) estão na definição do job.
-            script_args={"--dt_processamento": DT_PROCESSAMENTO, **argumentos},
+            script_args={"--dt_processamento": DT_PROCESSAMENTO},
             wait_for_completion=True,
             deferrable=False,  # adiada, a tarefa não passaria pelo acompanhamento da nova tentativa
             stop_job_run_on_kill=True,  # tarefa interrompida também interrompe o job no Glue
             execution_timeout=limite,
         )
 
-    def camada(nome: str, limite: timedelta) -> GlueJobOperator:
-        return tarefa_glue(GlueJobComNovaTentativa, nome, nome, limite)
-
-    def qualidade(nome: str) -> GlueJobOperator:
-        # Um só job de qualidade, chamado com a camada a avaliar. Ele não tem nova tentativa no
-        # Glue (max_retries = 0: repetir não muda um dado reprovado), então usa o operador padrão:
-        # falhou, a tarefa falha na hora. Limite: timeout do job (12 min) com folga.
-        return tarefa_glue(
-            GlueJobOperator, f"qualidade_{nome}", "qualidade", timedelta(minutes=14), **{"--camada": nome}
-        )
-
     # Limite da tarefa = duas tentativas do job no Glue (timeouts de 25, 40 e 25 min) com folga.
-    # Pior caso: 55 + 85 + 55 = 195 min, mais 3 x 14 das avaliações: 237, dentro da janela de 240.
+    # O portão de qualidade está dentro do job e do limite dele. Pior caso: 55 + 85 + 55 = 195 min,
+    # dentro da janela de 240.
     bronze = camada("bronze", timedelta(minutes=55))
     silver = camada("silver", timedelta(minutes=85))
     gold = camada("gold", timedelta(minutes=55))
 
-    bronze >> qualidade("bronze") >> silver >> qualidade("silver") >> gold >> qualidade("gold")
+    bronze >> silver >> gold

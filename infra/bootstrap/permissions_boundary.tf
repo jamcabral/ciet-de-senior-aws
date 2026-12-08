@@ -31,10 +31,19 @@ data "aws_iam_policy_document" "limite" {
     actions = [
       "glue:GetDatabase", "glue:GetDatabases", "glue:GetTable", "glue:GetTables", "glue:GetPartitions",
       "glue:CreateTable", "glue:UpdateTable",
-      "glue:PostLineageEvent", # linhagem enviada pelos jobs ao Glue Data Catalog (Glue 6.1)
       "glue:GetDataQualityRuleset", "glue:GetDataQualityRulesetEvaluationRun", "glue:PublishDataQuality",
+      # Estatísticas de coluna das tabelas Iceberg, geradas pelo Glue com a role de estatísticas.
+      "glue:GetColumnStatisticsForTable", "glue:UpdateColumnStatisticsForTable",
     ]
     resources = ["${local.arn}:glue:${local.regiao_conta}:*"]
+  }
+  # Linhagem enviada pelos jobs ao Glue Data Catalog (Glue 6.1). A ação não aceita restrição por
+  # recurso: com um ARN no lugar de "*", o Glue nega o envio ("no permissions boundary allows the
+  # glue:PostLineageEvent action") e os eventos de linhagem são descartados sem derrubar o job.
+  statement {
+    sid       = "EnviarLinhagemAoCatalogo"
+    actions   = ["glue:PostLineageEvent"]
+    resources = ["*"]
   }
   # A role da máquina de estados (Step Functions) roda os jobs. A role do job de qualidade pede
   # a avaliação ao Glue Data Quality, lê o resultado e entrega a role de qualidade ao Glue: é a

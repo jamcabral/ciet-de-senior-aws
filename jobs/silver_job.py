@@ -13,7 +13,7 @@ from datetime import timedelta
 
 from pyspark.sql import functions as F
 
-from saldo_contrato import control, quality_rules, silver
+from saldo_contrato import control, quality_gate, quality_rules, silver
 from saldo_contrato.config import criar_spark
 from saldo_contrato.iceberg_io import criar_tabela, nome_tabela, sobrescrever_dia, substituir_tabela
 from saldo_contrato.logging_utils import LogJob
@@ -33,7 +33,7 @@ COLUNAS_COSIF = {"cod_cosif", "descricao", "natureza", "tipo_contrato_associado"
 #   0 = todo o histórico: unicidade global, como o contrato pede. É o valor em todos os ambientes.
 #   Um valor maior que zero limita a leitura do histórico, mas enfraquece a regra (um id repetido
 #   fora da janela passaria): só com aceite do dono do dado.
-OPCIONAIS = {"limite_quarentena": "0.15", "janela_unicidade_dias": "0"}
+OPCIONAIS = {"limite_quarentena": "0.15", "janela_unicidade_dias": "0", "prefixo_regras": ""}
 
 
 class ErroDeQualidade(Exception):
@@ -163,11 +163,16 @@ def executar(argv: list[str] | None = None) -> None:
                 f"em {dia}. A etapa não foi marcada como concluída."
             )
         control.concluir(spark, dia, control.SILVER, p.run_id)
+        # Portão de qualidade da silver, neste mesmo job: aprovada, a gold pode rodar.
+        regras = quality_gate.portao_da_camada(
+            spark, log, "silver", dia, p.run_id, p.ambiente, f"{p.prefixo_regras}-silver"
+        )
 
         log.info(
             "job_concluido",
             linhas_silver=gravadas,
             linhas_quarentena=na_quarentena,
+            regras_de_qualidade=regras,
             duracao_s=round(time.monotonic() - inicio, 1),
         )
     except Exception as erro:

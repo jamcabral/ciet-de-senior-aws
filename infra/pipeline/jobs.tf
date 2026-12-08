@@ -39,6 +39,9 @@ locals {
   ])
 
   argumentos_comuns = {
+    # Portão de qualidade no fim do job de cada camada: os resultados do Glue Data Quality são
+    # publicados como <prefixo>-<camada> (o mesmo nome dos conjuntos de regras registrados).
+    "--prefixo_regras"               = local.prefixo
     "--datalake-formats"             = "iceberg" # carrega as bibliotecas do Iceberg do Glue
     "--extra-py-files"               = "s3://${aws_s3_object.pacote.bucket}/${aws_s3_object.pacote.key}"
     "--ambiente"                     = "aws"
@@ -46,8 +49,15 @@ locals {
     "--enable-auto-scaling"          = "true" # number_of_workers vira o teto
     "--enable-metrics"               = "true"
     "--enable-observability-metrics" = "true"
-    "--custom-logGroup-prefix"       = local.prefixo_logs     # stdout do script em <prefixo>/output
-    "--job-bookmark-option"          = "job-bookmark-disable" # a idempotência vem da sobrescrita do dia
+    "--custom-logGroup-prefix"       = local.prefixo_logs # stdout do script em <prefixo>/output
+    # Job bookmarks: o recurso do Glue para não reler o que já foi processado. Fica ligado para
+    # o estado de cada execução ficar registrado no serviço, mas hoje não altera o que os jobs
+    # leem: o bookmark só acompanha leituras feitas pela API do Glue (DynamicFrame com
+    # transformation_ctx, entre job.init e job.commit), e os jobs leem por DataFrame do Spark e
+    # por tabela Iceberg. A carga é um arquivo por dia, e a idempotência vem de substituir o dia
+    # inteiro; reprocessar um dia tem de reler o arquivo, o que um bookmark ativo impediria. Passa
+    # a fazer sentido com mais de uma entrega por dia (carga incremental dentro do dia).
+    "--job-bookmark-option" = "job-bookmark-enable"
   }
 
   # Registro de eventos do Spark (interface do Spark no console do Glue), só quando ligado.
@@ -77,7 +87,6 @@ locals {
     gold = {}
     # A camada (--camada) é passada a cada execução, junto com o dia.
     qualidade = {
-      "--prefixo_regras"    = local.prefixo # os conjuntos de regras se chamam <prefixo>-<camada>
       "--role_qualidade"    = aws_iam_role.qualidade.arn
       "--workers_avaliacao" = tostring(var.workers_avaliacao)
       "--motor_qualidade"   = var.motor_qualidade

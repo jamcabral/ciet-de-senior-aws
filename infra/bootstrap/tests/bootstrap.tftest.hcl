@@ -183,6 +183,16 @@ run "role_de_producao" {
     error_message = "A role de deploy não pode assumir as roles do pipeline."
   }
 
+  # O envio da linhagem não aceita restrição por recurso: no limite, tem de estar com "*". Com
+  # um ARN, o Glue nega o envio e a linhagem dos jobs se perde em silêncio.
+  assert {
+    condition = one([
+      for s in jsondecode(data.aws_iam_policy_document.limite.json).Statement : s.Resource
+      if contains(flatten([s.Action]), "glue:PostLineageEvent")
+    ]) == "*"
+    error_message = "glue:PostLineageEvent tem de estar no limite com recurso \"*\"."
+  }
+
   # O limite não apaga tabela nem database e não muda a política do catálogo.
   assert {
     condition = alltrue(flatten([

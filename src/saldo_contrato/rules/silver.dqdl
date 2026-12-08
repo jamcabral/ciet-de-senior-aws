@@ -15,3 +15,9 @@ Rules = [
     ColumnValues "tipo_lancamento" in ["DEBITO", "CREDITO", "TARIFA", "JUROS", "IOF"],
     CustomSql "select count(*) from primary where unix_timestamp(dt_lancamento) >= (cast(datediff(dt_processamento, date '1970-01-01') as bigint) + 1) * 86400 + 10800" = 0
 ]
+
+Analyzers = [
+    RowCount,
+    Mean "valor_lancamento",
+    DistinctValuesCount "cod_agencia"
+]

@@ -23,7 +23,7 @@ jobs = {
   silver = { worker_type = "G.2X", number_of_workers = 20, timeout_minutos = 40, max_retries = 1, shuffle_partitions = 2000 }
   # Full outer join do saldo e quatro agregações sobre o dia em cache.
   gold = { worker_type = "G.2X", number_of_workers = 10, timeout_minutos = 25, max_retries = 1, shuffle_partitions = 800 }
-  # O job de qualidade não processa os dados (quem avalia é o Glue Data Quality): lê o controle e confere se o dia tem linhas.
+  # Reavaliação avulsa do portão de uma camada, à mão (o fechamento do dia não chama este job). No modo catalogo ele não processa os dados: pede a avaliação ao Glue Data Quality e espera.
   qualidade = { worker_type = "G.1X", number_of_workers = 2, timeout_minutos = 12, max_retries = 0, shuffle_partitions = 8 }
 }
 

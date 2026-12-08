@@ -9,10 +9,9 @@
 #   - cada job roda pela integração "startJobRun.sync", que espera o job terminar;
 #   - se o job falha, espera a nova tentativa que o próprio Glue faz (max_retries = 1) e segue
 #     só se ela der certo;
-#   - depois de cada camada roda o job de qualidade (o mesmo job, com a camada a avaliar), que
-#     pede a avaliação ao AWS Glue Data Quality e registra a aprovação na tabela de controle.
-#     É um portão: se ele não termina bem, a etapa seguinte não roda, e o dia só fecha com a
-#     gold aprovada. Esse job não tem nova tentativa.
+#   - o portão de qualidade de cada camada roda dentro do job dela (AWS Glue Data Quality, no
+#     mesmo cluster): com regra reprovada o job falha, a etapa seguinte não roda, e o dia só
+#     fecha com a gold aprovada. Não há passo de qualidade à parte.
 # A regra de negócio, a quarentena, o portão e a ordem entre os dias continuam nos jobs: a
 # máquina de estados só os dispara em sequência.
 resource "aws_sfn_state_machine" "fechamento" {
@@ -50,7 +49,7 @@ resource "aws_iam_role" "orquestracao" {
 
 # Só o que a máquina de estados chama: rodar e acompanhar os jobs do pipeline. As ações são as
 # que a documentação do Step Functions lista para a integração "Run a Job (.sync)" com o Glue.
-# Quem fala com o Glue Data Quality é o job de qualidade, com a role dele.
+# Quem fala com o Glue Data Quality são os jobs, cada um com a role dele.
 data "aws_iam_policy_document" "orquestracao" {
   statement {
     sid       = "RodarOsJobsDoPipeline"

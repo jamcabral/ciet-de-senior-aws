@@ -10,8 +10,8 @@ das regras, este módulo avalia o subconjunto de DQDL que os arquivos usam:
     ColumnValues "c" in ["a", "b"]                  CustomSql "select count(*) ..." = 0
 
 Não é uma reimplementação do serviço: não calcula nota, não guarda histórico, não detecta
-anomalia. Um tipo de regra fora da lista acima faz a leitura falhar, para o arquivo e o
-avaliador local não se afastarem em silêncio.
+anomalia (o bloco Analyzers dos arquivos é ignorado aqui). Um tipo de regra fora da lista acima
+faz a leitura falhar, para o arquivo e o avaliador local não se afastarem em silêncio.
 """
 
 import re
@@ -62,7 +62,13 @@ def ler_regras(camada: str, alerta: bool = False) -> str:
 
 
 def separar(texto: str) -> list[str]:
-    """Uma regra por linha, entre ``Rules = [`` e ``]``."""
+    """Uma regra por linha, entre ``Rules = [`` e ``]``.
+
+    O bloco ``Analyzers = [...]``, quando existe, fica de fora: são as estatísticas que o AWS
+    Glue Data Quality guarda a cada execução para a detecção de anomalias, que só existe no
+    serviço. O avaliador local não as calcula.
+    """
+    texto = re.split(r"\n\s*Analyzers\s*=", texto, maxsplit=1)[0]
     corpo = re.fullmatch(r"\s*Rules\s*=\s*\[(.*)\]\s*", texto, re.DOTALL)
     if not corpo:
         raise ValueError("DQDL fora do formato esperado: Rules = [ ... ]")

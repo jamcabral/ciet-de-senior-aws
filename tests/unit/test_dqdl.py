@@ -90,3 +90,11 @@ def test_alerta_de_contratos_por_conta(spark, por_conta, fora_da_curva, media_na
     resultado = dqdl.avaliar(df, dqdl.ler_regras("gold", alerta=True))
     assert [aprovada for _, aprovada, _ in resultado] == [fora_da_curva, media_na_faixa]
 
+
+def test_o_bloco_de_estatisticas_para_anomalias_fica_fora_da_avaliacao_local():
+    """Analyzers é do serviço (detecção de anomalias); o avaliador local lê só as regras."""
+    texto = 'Rules = [\n    RowCount > 0\n]\n\nAnalyzers = [\n    RowCount,\n    Mean "valor"\n]\n'
+    assert dqdl.separar(texto) == ["RowCount > 0"]
+    for camada, alerta in (("bronze", False), ("silver", False), ("gold", False), ("gold", True)):
+        assert "Analyzers = [" in dqdl.ler_regras(camada, alerta=alerta)
+

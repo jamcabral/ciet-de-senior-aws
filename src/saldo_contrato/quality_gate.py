@@ -21,8 +21,16 @@ from datetime import date
 
 from pyspark.sql import SparkSession
 
-from saldo_contrato import dqdl
+from saldo_contrato import control, dqdl
 from saldo_contrato.iceberg_io import nome_tabela
+
+# Etapa do controle que cada portão conclui. Sem ela, a camada seguinte não roda; o dia só está
+# fechado com a da gold.
+ETAPA = {
+    "bronze": control.QUALIDADE_BRONZE,
+    "silver": control.QUALIDADE_SILVER,
+    "gold": control.QUALIDADE_GOLD,
+}
 
 ESTADOS_FINAIS = {"SUCCEEDED", "FAILED", "STOPPED", "TIMEOUT"}
 PRAZO_MINUTOS = 8  # prazo da avaliação no Glue Data Quality
@@ -138,22 +146,32 @@ def _avaliar_com_o_transform(do_dia, regras: str, contexto: str) -> Resultado:
     """Chama o transform EvaluateDataQuality do Glue. Só existe dentro de um job Glue."""
     from awsglue.context import GlueContext
     from awsglue.dynamicframe import DynamicFrame
+    from awsglue.transforms import SelectFromCollection
     from awsgluedq.transforms import EvaluateDataQuality
 
     quadro = DynamicFrame.fromDF(do_dia, GlueContext(do_dia.sparkSession.sparkContext), "do_dia")
-    avaliado = EvaluateDataQuality.apply(
+    avaliado = EvaluateDataQuality().process_rows(
         frame=quadro,
         ruleset=regras,
         publishing_options={
-            # Nome sob o qual o resultado e as métricas aparecem no Glue Data Quality e no CloudWatch.
+            # Nome sob o qual o resultado, as estatísticas e as métricas aparecem no Glue Data
+            # Quality e no CloudWatch. É também a série que a detecção de anomalias acompanha.
             "dataQualityEvaluationContext": contexto,
             "enableDataQualityCloudWatchMetrics": True,
             "enableDataQualityResultsPublishing": True,
         },
+        additional_options={
+            # Detecção de anomalias: o serviço guarda as estatísticas das regras e do bloco
+            # Analyzers a cada execução e, com pelo menos três pontos, passa a apontar o valor
+            # que foge do previsto. Anomalia é observação: não reprova regra nem bloqueia o dia.
+            "observations.scope": "ALL",
+            "performanceTuning.caching": "CACHE_NOTHING",  # o job não reusa o quadro avaliado
+        },
     )
+    resultado = SelectFromCollection.apply(dfc=avaliado, key="ruleOutcomes").toDF()
     return [
         (linha["Rule"], linha["Outcome"] == "Passed", linha["FailureReason"] or "")
-        for linha in avaliado.toDF().collect()
+        for linha in resultado.collect()
     ]
 
 
@@ -177,6 +195,34 @@ def avaliar_no_job(
     if not resultado:
         raise QualidadeReprovada(f"A avaliação da {camada} no job não trouxe nenhuma regra.")
     return resultado, alertas
+
+
+def portao_da_camada(spark, log, camada: str, dia: date, run_id: str, ambiente: str, contexto: str) -> int:
+    """Portão de qualidade dentro do job da camada: é o último passo do job, depois de gravar.
+
+    Avalia as linhas do dia que o job acabou de gravar (na AWS, pelo transform do Glue Data
+    Quality, neste mesmo cluster; fora dela, pelo avaliador local) e, com todas as regras
+    aprovadas, conclui a etapa ``qualidade_<camada>`` no controle. Reprovada, levanta
+    ``QualidadeReprovada``: o job termina em falha, a etapa não é concluída e a camada seguinte
+    não roda. Devolve o número de regras avaliadas.
+
+    Regra de alerta reprovada avisa e não bloqueia: fica no log e, na AWS, o resultado
+    publicado dispara o aviso (EventBridge -> SNS).
+    """
+    if ambiente == "aws":
+        resultado, alertas = avaliar_no_job(spark, camada, dia, contexto)
+    else:
+        resultado, alertas = avaliar_local(spark, camada, dia)
+    reprovadas = sum(1 for _, aprovada, _ in resultado if not aprovada)
+    log.info("portao_de_qualidade", camada=camada, regras=len(resultado), regras_reprovadas=reprovadas)
+    for regra, aprovada, detalhe in alertas:
+        if not aprovada:
+            log.info("alerta_de_qualidade", camada=camada, regra=regra[:300], detalhe=detalhe[:300])
+    exigir_aprovacao(camada, resultado)
+    control.concluir(spark, dia, ETAPA[camada], run_id)
+    if camada == "gold":
+        log.info("dia_fechado", camada=camada)  # é este evento que alimenta a métrica de fechamento
+    return len(resultado)
 
 
 def exigir_aprovacao(camada: str, resultado: list[tuple[str, bool, str]]) -> None:

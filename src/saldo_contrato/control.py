@@ -5,11 +5,12 @@ não existe transação que cubra todas. O controle resolve o que importa:
 
 - Cada etapa grava a linha "concluída" do dia por último, depois de todas as suas tabelas e
   conferências. Se o job cair no meio, a linha não existe.
-- A sequência de um dia tem um portão de qualidade depois de cada camada:
+- A sequência de um dia tem um portão de qualidade em cada camada:
       bronze -> qualidade_bronze -> silver -> qualidade_silver -> gold -> qualidade_gold
-  As etapas de qualidade são gravadas pelo qualidade_job, quando a avaliação do AWS Glue Data
-  Quality aprova a tabela da camada. A silver exige qualidade_bronze; a gold exige
-  qualidade_silver: o portão está na tabela de controle, não só no orquestrador.
+  As etapas de qualidade são gravadas pelo job da própria camada, no fim, quando a avaliação
+  do AWS Glue Data Quality aprova o dia que ele gravou (e pelo qualidade_job, numa reavaliação
+  avulsa). A silver exige qualidade_bronze; a gold exige qualidade_silver: o portão está na
+  tabela de controle, não só no orquestrador.
 - Um dia está FECHADO (publicado para consumo) quando a etapa qualidade_gold está concluída.
 - Ordem entre os dias: a silver de D exige a silver concluída de todos os dias anteriores; a
   gold de D exige todos os dias anteriores fechados.

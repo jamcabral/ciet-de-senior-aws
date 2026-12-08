@@ -419,6 +419,69 @@ resource "aws_glue_catalog_table_optimizer" "tabela" {
   depends_on = [aws_iam_role_policy.otimizador]
 }
 
+# --- Estatísticas de coluna das tabelas de consumo ---
+# O Glue Data Catalog calcula, para cada coluna de uma tabela Iceberg, o número de valores
+# distintos e grava o resultado junto da tabela (arquivo Puffin). Os motores de consulta usam
+# isso para planejar: a documentação do Redshift pede as estatísticas para ter bom desempenho em
+# Iceberg (Redshift Database Developer Guide, "Using Apache Iceberg tables with Amazon Redshift").
+# A tarefa é do Glue e assume esta role; quem a dispara informa a tabela (docs/runbook.md).
+resource "aws_iam_role" "estatisticas" {
+  name                 = "${local.prefixo}-estatisticas"
+  assume_role_policy   = data.aws_iam_policy_document.confianca_glue.json
+  permissions_boundary = local.limite_de_permissoes
+}
+
+data "aws_iam_policy_document" "estatisticas" {
+  statement {
+    sid       = "LerAsTabelasEGravarAsEstatisticas"
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = [for c in local.camadas_com_estatisticas : "${aws_s3_bucket.dados.arn}/warehouse/${c}/*"]
+  }
+  statement {
+    sid       = "ListarOBucket"
+    actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
+    resources = [aws_s3_bucket.dados.arn]
+  }
+  statement {
+    sid = "TabelasEEstatisticasNoCatalogo"
+    actions = [
+      "glue:GetDatabase", "glue:GetTable", "glue:UpdateTable", "glue:GetPartitions",
+      "glue:GetColumnStatisticsForTable", "glue:UpdateColumnStatisticsForTable",
+    ]
+    resources = concat(
+      ["${local.arn_catalogo}:catalog"],
+      [for c in local.camadas_com_estatisticas : "${local.arn_catalogo}:database/${c}"],
+      [for c in local.camadas_com_estatisticas : "${local.arn_catalogo}:table/${c}/*"],
+    )
+  }
+  statement {
+    sid       = "ChaveDoDominio"
+    actions   = ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey*", "kms:DescribeKey"]
+    resources = [aws_kms_key.dominio.arn]
+  }
+  statement {
+    sid       = "PedirOAcessoAoLakeFormation"
+    actions   = ["lakeformation:GetDataAccess"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "LogsDaTarefa"
+    actions   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["arn:${local.particao}:logs:${var.regiao}:${local.conta}:log-group:/aws-glue/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "estatisticas" {
+  name   = "gerar-estatisticas-de-coluna"
+  role   = aws_iam_role.estatisticas.id
+  policy = data.aws_iam_policy_document.estatisticas.json
+}
+
+output "role_de_estatisticas" {
+  description = "Role que o Glue assume para gerar as estatísticas de coluna das tabelas de consumo."
+  value       = aws_iam_role.estatisticas.arn
+}
+
 output "leitores" {
   description = "Roles de leitura governadas pelo Lake Formation, por perfil."
   value       = { for perfil, role in aws_iam_role.leitor : perfil => role.arn }

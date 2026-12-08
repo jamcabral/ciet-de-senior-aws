@@ -15,7 +15,7 @@ exemplo): o job lê todas.
 
 import time
 
-from saldo_contrato import bronze, control
+from saldo_contrato import bronze, control, quality_gate
 from saldo_contrato.config import criar_spark
 from saldo_contrato.iceberg_io import criar_tabela, nome_tabela, sobrescrever_dia, versao_formato
 from saldo_contrato.logging_utils import LogJob
@@ -25,7 +25,7 @@ from saldo_contrato.schemas import COLUNA_PARTICAO, DDL_BRONZE, DDL_REJEITADOS
 JOB = "bronze_job"
 TABELA = nome_tabela("bronze", "lancamento_raw")
 REJEITADOS = nome_tabela("bronze", "lancamento_rejeitado")
-OPCIONAIS = {"formato_origem": "csv", "limite_rejeitadas": "0.15"}
+OPCIONAIS = {"formato_origem": "csv", "limite_rejeitadas": "0.15", "prefixo_regras": ""}
 
 
 def executar(argv: list[str] | None = None) -> None:
@@ -83,10 +83,16 @@ def executar(argv: list[str] | None = None) -> None:
                 "Reprocesse o dia ou volte ao snapshot anterior (rollback_to_snapshot)."
             )
 
+        # Portão de qualidade da bronze, neste mesmo job: aprovada, a silver pode rodar.
+        regras = quality_gate.portao_da_camada(
+            spark, log, "bronze", dia, p.run_id, p.ambiente, f"{p.prefixo_regras}-bronze"
+        )
+
         log.info(
             "job_concluido",
             linhas_gravadas=gravadas,
             linhas_rejeitadas=rejeitadas,
+            regras_de_qualidade=regras,
             versao_iceberg=versao_formato(spark, TABELA),
             duracao_s=round(time.monotonic() - inicio, 1),
         )

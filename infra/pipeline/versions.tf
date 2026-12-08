@@ -43,4 +43,6 @@ locals {
   warehouse = "s3://${aws_s3_bucket.dados.bucket}/warehouse"
   landing   = "s3://${aws_s3_bucket.dados.bucket}/landing"
   camadas   = ["bronze", "silver", "gold", "controle"]
+  # Camadas de consumo: as que recebem estatísticas de coluna para os motores de consulta.
+  camadas_com_estatisticas = ["silver", "gold"]
 }

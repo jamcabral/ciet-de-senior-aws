@@ -322,16 +322,17 @@ resource "aws_cloudwatch_event_rule" "qualidade_reprovada" {
   })
 }
 
-# O mesmo aviso para a avaliação feita pelo transform, dentro do job de qualidade: o evento vem
-# com o job de origem no contexto, e não com o nome de um conjunto de regras registrado.
+# O mesmo aviso para a avaliação feita pelo transform, dentro do job de cada camada (e do job de
+# reavaliação avulsa): o evento vem com o job de origem no contexto, e não com o nome de um
+# conjunto de regras registrado.
 resource "aws_cloudwatch_event_rule" "qualidade_reprovada_no_job" {
   name        = "${local.prefixo}-qualidade-reprovada-no-job"
-  description = "Avaliacao do Glue Data Quality feita dentro do job de qualidade, com regra reprovada"
+  description = "Avaliacao do Glue Data Quality feita dentro de um job do pipeline, com regra reprovada"
   event_pattern = jsonencode({
     source      = ["aws.glue-dataquality"]
     detail-type = ["Data Quality Evaluation Results Available"]
     detail = {
-      context     = { jobName = [aws_glue_job.job["qualidade"].name] }
+      context     = { jobName = [for job in aws_glue_job.job : job.name] }
       rulesFailed = [{ numeric = [">", 0] }]
     }
   })

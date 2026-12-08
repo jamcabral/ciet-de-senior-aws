@@ -1,11 +1,11 @@
 {
-  "Comment": "Fechamento de um dia: bronze, silver e gold, cada camada seguida do seu portão de qualidade (AWS Glue Data Quality). O dia só fecha se a avaliação da gold aprovar. Entrada: {\"dt_processamento\": \"AAAA-MM-DD\"}",
+  "Comment": "Fechamento de um dia: bronze, silver e gold. Cada job termina no portão de qualidade da sua camada (AWS Glue Data Quality, dentro do job). O dia só fecha se a gold aprovar. Entrada: {\"dt_processamento\": \"AAAA-MM-DD\"}",
   "StartAt": "bronze",
   "TimeoutSeconds": 14400,
   "States": {
     "bronze": {
       "Type": "Task",
-      "Comment": "Roda o job bronze do dia e espera terminar",
+      "Comment": "Roda o job bronze do dia e espera terminar. O job grava a camada e, no fim, passa pelo portão de qualidade (AWS Glue Data Quality, dentro do próprio job): com regra reprovada o job falha e a etapa seguinte não roda",
       "Resource": "arn:aws:states:::glue:startJobRun.sync",
       "Parameters": {
         "JobName": "${prefixo}-bronze",
@@ -23,7 +23,7 @@
           "Next": "bronze: execução que falhou"
         }
       ],
-      "Next": "qualidade da bronze"
+      "Next": "silver"
     },
     "bronze: execução que falhou": {
       "Type": "Pass",
@@ -104,7 +104,7 @@
               "StringEquals": "SUCCEEDED"
             }
           ],
-          "Next": "qualidade da bronze"
+          "Next": "silver"
         },
         {
           "Or": [
@@ -140,37 +140,9 @@
       "Error": "JobFalhou",
       "Cause": "O job bronze falhou, e a nova tentativa do Glue não deu certo (ou não houve). O dia não foi fechado."
     },
-    "qualidade da bronze": {
-      "Type": "Task",
-      "Comment": "Portão de qualidade: o job pede ao AWS Glue Data Quality a avaliação da tabela da bronze e, se todas as regras passam, registra a aprovação na tabela de controle. O job não tem nova tentativa (repetir não muda um dado reprovado)",
-      "Resource": "arn:aws:states:::glue:startJobRun.sync",
-      "Parameters": {
-        "JobName": "${prefixo}-qualidade",
-        "Arguments": {
-          "--dt_processamento.$": "$.dt_processamento",
-          "--camada": "bronze"
-        }
-      },
-      "ResultPath": "$.qualidade_bronze",
-      "Catch": [
-        {
-          "ErrorEquals": [
-            "States.ALL"
-          ],
-          "ResultPath": "$.falha",
-          "Next": "qualidade da bronze não aprovada"
-        }
-      ],
-      "Next": "silver"
-    },
-    "qualidade da bronze não aprovada": {
-      "Type": "Fail",
-      "Error": "QualidadeNaoAprovada",
-      "Cause": "O job de qualidade da bronze não terminou bem (regra reprovada, avaliação em falha ou job que não iniciou): a etapa seguinte não roda. O motivo está no evento job_falhou do log do job"
-    },
     "silver": {
       "Type": "Task",
-      "Comment": "Roda o job silver do dia e espera terminar",
+      "Comment": "Roda o job silver do dia e espera terminar. O job grava a camada e, no fim, passa pelo portão de qualidade (AWS Glue Data Quality, dentro do próprio job): com regra reprovada o job falha e a etapa seguinte não roda",
       "Resource": "arn:aws:states:::glue:startJobRun.sync",
       "Parameters": {
         "JobName": "${prefixo}-silver",
@@ -188,7 +160,7 @@
           "Next": "silver: execução que falhou"
         }
       ],
-      "Next": "qualidade da silver"
+      "Next": "gold"
     },
     "silver: execução que falhou": {
       "Type": "Pass",
@@ -269,7 +241,7 @@
               "StringEquals": "SUCCEEDED"
             }
           ],
-          "Next": "qualidade da silver"
+          "Next": "gold"
         },
         {
           "Or": [
@@ -305,37 +277,9 @@
       "Error": "JobFalhou",
       "Cause": "O job silver falhou, e a nova tentativa do Glue não deu certo (ou não houve). O dia não foi fechado."
     },
-    "qualidade da silver": {
-      "Type": "Task",
-      "Comment": "Portão de qualidade: o job pede ao AWS Glue Data Quality a avaliação da tabela da silver e, se todas as regras passam, registra a aprovação na tabela de controle. O job não tem nova tentativa (repetir não muda um dado reprovado)",
-      "Resource": "arn:aws:states:::glue:startJobRun.sync",
-      "Parameters": {
-        "JobName": "${prefixo}-qualidade",
-        "Arguments": {
-          "--dt_processamento.$": "$.dt_processamento",
-          "--camada": "silver"
-        }
-      },
-      "ResultPath": "$.qualidade_silver",
-      "Catch": [
-        {
-          "ErrorEquals": [
-            "States.ALL"
-          ],
-          "ResultPath": "$.falha",
-          "Next": "qualidade da silver não aprovada"
-        }
-      ],
-      "Next": "gold"
-    },
-    "qualidade da silver não aprovada": {
-      "Type": "Fail",
-      "Error": "QualidadeNaoAprovada",
-      "Cause": "O job de qualidade da silver não terminou bem (regra reprovada, avaliação em falha ou job que não iniciou): a etapa seguinte não roda. O motivo está no evento job_falhou do log do job"
-    },
     "gold": {
       "Type": "Task",
-      "Comment": "Roda o job gold do dia e espera terminar",
+      "Comment": "Roda o job gold do dia e espera terminar. O job grava a camada e, no fim, passa pelo portão de qualidade (AWS Glue Data Quality, dentro do próprio job): com regra reprovada o job falha e a etapa seguinte não roda",
       "Resource": "arn:aws:states:::glue:startJobRun.sync",
       "Parameters": {
         "JobName": "${prefixo}-gold",
@@ -353,7 +297,7 @@
           "Next": "gold: execução que falhou"
         }
       ],
-      "Next": "qualidade da gold"
+      "Next": "dia fechado"
     },
     "gold: execução que falhou": {
       "Type": "Pass",
@@ -434,7 +378,7 @@
               "StringEquals": "SUCCEEDED"
             }
           ],
-          "Next": "qualidade da gold"
+          "Next": "dia fechado"
         },
         {
           "Or": [
@@ -469,34 +413,6 @@
       "Type": "Fail",
       "Error": "JobFalhou",
       "Cause": "O job gold falhou, e a nova tentativa do Glue não deu certo (ou não houve). O dia não foi fechado."
-    },
-    "qualidade da gold": {
-      "Type": "Task",
-      "Comment": "Portão de qualidade: o job pede ao AWS Glue Data Quality a avaliação da tabela da gold e, se todas as regras passam, registra a aprovação na tabela de controle. O job não tem nova tentativa (repetir não muda um dado reprovado)",
-      "Resource": "arn:aws:states:::glue:startJobRun.sync",
-      "Parameters": {
-        "JobName": "${prefixo}-qualidade",
-        "Arguments": {
-          "--dt_processamento.$": "$.dt_processamento",
-          "--camada": "gold"
-        }
-      },
-      "ResultPath": "$.qualidade_gold",
-      "Catch": [
-        {
-          "ErrorEquals": [
-            "States.ALL"
-          ],
-          "ResultPath": "$.falha",
-          "Next": "qualidade da gold não aprovada"
-        }
-      ],
-      "Next": "dia fechado"
-    },
-    "qualidade da gold não aprovada": {
-      "Type": "Fail",
-      "Error": "QualidadeNaoAprovada",
-      "Cause": "O job de qualidade da gold não terminou bem (regra reprovada, avaliação em falha ou job que não iniciou): a etapa seguinte não roda. O motivo está no evento job_falhou do log do job"
     },
     "dia fechado": {
       "Type": "Succeed"

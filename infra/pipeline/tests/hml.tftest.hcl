@@ -64,15 +64,23 @@ run "homologacao" {
     error_message = "Em hml os jobs têm teto de 4 workers G.1X (teste de 32 milhões de linhas)."
   }
 
-  # Só o job de qualidade pede avaliação ao Glue Data Quality e entrega a role de qualidade.
+  # O portão roda dentro do job de cada camada: os três publicam o resultado da avaliação. Pedir
+  # uma avaliação ao serviço e entregar a role de qualidade continua sendo só do job de
+  # reavaliação avulsa. A role de consumo (notebook) não avalia nem publica nada.
   assert {
     condition = (
       contains([for s in data.aws_iam_policy_document.job["qualidade"].statement : s.sid], "AvaliarComOGlueDataQuality") &&
       contains([for s in data.aws_iam_policy_document.job["qualidade"].statement : s.sid], "EntregarARoleDeQualidadeAoGlue") &&
       alltrue([for c in ["bronze", "silver", "gold"] : !contains(flatten([for s in data.aws_iam_policy_document.job[c].statement : s.actions]), "iam:PassRole")]) &&
-      alltrue([for c in ["bronze", "silver", "gold"] : !anytrue([for a in flatten([for s in data.aws_iam_policy_document.job[c].statement : s.actions]) : strcontains(a, "DataQuality")])])
+      alltrue([for c in ["bronze", "silver", "gold"] : [for a in flatten([for s in data.aws_iam_policy_document.job[c].statement : s.actions]) : a if strcontains(a, "DataQuality")] == ["glue:PublishDataQuality"]]) &&
+      !anytrue([for a in flatten([for s in data.aws_iam_policy_document.job["consumo"].statement : s.actions]) : strcontains(a, "DataQuality") || contains(["s3:PutObject", "s3:DeleteObject", "glue:CreateTable", "glue:UpdateTable"], a)])
     )
-    error_message = "As permissões de Data Quality e de entregar role são só do job de qualidade."
+    error_message = "Os jobs de camada só publicam o resultado da avaliação; pedir avaliação e entregar role são do job de qualidade; a role de consumo só lê."
+  }
+
+  assert {
+    condition     = alltrue([for c in ["bronze", "silver", "gold"] : aws_glue_job.job[c].default_arguments["--prefixo_regras"] == "saldo-contrato-hml"])
+    error_message = "Os jobs de camada recebem o prefixo com que publicam o resultado do portão."
   }
 
   assert {

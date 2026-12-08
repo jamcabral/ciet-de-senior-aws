@@ -12,7 +12,7 @@ import time
 
 from pyspark.sql import functions as F
 
-from saldo_contrato import control, gold
+from saldo_contrato import control, gold, quality_gate
 from saldo_contrato.config import criar_spark
 from saldo_contrato.iceberg_io import criar_tabela, nome_tabela, sobrescrever_dia
 from saldo_contrato.logging_utils import LogJob
@@ -63,7 +63,7 @@ def _dia_anterior_fechado(spark, dia):
 
 
 def executar(argv: list[str] | None = None) -> None:
-    p = ler_parametros(JOB, argv=argv)
+    p = ler_parametros(JOB, opcionais={"prefixo_regras": ""}, argv=argv)
     dia = p.dt_processamento
     log = LogJob(JOB, p.run_id, dia.isoformat())
     inicio = time.monotonic()
@@ -174,9 +174,14 @@ def executar(argv: list[str] | None = None) -> None:
         # nela invalida o cache de quem a lê (as escritas acima usariam um recálculo).
         sobrescrever_dia(saldo_contrato, SALDO_CONTRATO, gold.PARTICAO, dia)
         control.concluir(spark, dia, control.GOLD, p.run_id)
+        # Portão de qualidade da gold, neste mesmo job: aprovada, o dia está fechado.
+        regras = quality_gate.portao_da_camada(
+            spark, log, "gold", dia, p.run_id, p.ambiente, f"{p.prefixo_regras}-gold"
+        )
 
         log.info(
             "job_concluido",
+            regras_de_qualidade=regras,
             contratos=contratos,
             contas=contas,
             agencias=agencias,

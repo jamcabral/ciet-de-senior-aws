@@ -14,8 +14,9 @@ import pytest
 DEFINICAO = Path(__file__).resolve().parents[2] / "infra" / "pipeline" / "orchestration.asl.json"
 VALORES = {"prefixo": "saldo-contrato-prd"}
 CAMADAS = ["bronze", "silver", "gold"]
-# A sequência completa: cada camada seguida do seu portão de qualidade.
-ORDEM = ["bronze", "qualidade:bronze", "silver", "qualidade:silver", "gold", "qualidade:gold"]
+# A sequência completa. O portão de qualidade de cada camada roda dentro do job dela: uma regra
+# reprovada aparece aqui como job que falhou.
+ORDEM = ["bronze", "silver", "gold"]
 DIA = "2026-08-20"
 
 
@@ -145,31 +146,17 @@ def executar(maquina, servico, limite=400):
 
 
 class Glue:
-    """Glue simulado. Por padrão, todo job termina bem (inclusive os de qualidade)."""
+    """Glue simulado. Por padrão, todo job termina bem."""
 
-    def __init__(
-        self, falham=(), nao_iniciam=(), novas_tentativas=None, demora=0, reprovam=(), qualidade_nao_inicia=()
-    ):
-        self.falham = set(falham)  # camadas cuja primeira execução falha
+    def __init__(self, falham=(), nao_iniciam=(), novas_tentativas=None, demora=0):
+        self.falham = set(falham)  # camadas cuja primeira execução falha (inclusive por regra reprovada)
         self.nao_iniciam = set(nao_iniciam)  # camadas cujo início é recusado (nenhuma execução criada)
         self.novas_tentativas = novas_tentativas or {}  # camada -> estados sucessivos da nova tentativa
         self.demora = demora  # consultas até a nova tentativa aparecer
-        self.reprovam = set(reprovam)  # camadas cujo job de qualidade falha (regra reprovada)
-        self.qualidade_nao_inicia = set(qualidade_nao_inicia)
 
     def __call__(self, acao, p):
         camada = p.get("JobName", "").rsplit("-", 1)[-1]
-        if acao == "startJobRun.sync" and camada == "qualidade":
-            assert p["Arguments"].keys() == {"--dt_processamento", "--camada"}
-            assert p["Arguments"]["--dt_processamento"] == DIA
-            avaliada = p["Arguments"]["--camada"]
-            if avaliada in self.qualidade_nao_inicia:
-                raise ErroDeTarefa("Glue.ConcurrentRunsExceededException", "Concurrent runs exceeded")
-            if avaliada in self.reprovam:
-                raise ErroDeTarefa(
-                    "States.TaskFailed", json.dumps({"Id": "jr_qualidade", "JobRunState": "FAILED"})
-                )
-            return {"JobRunState": "SUCCEEDED"}
+        assert camada in CAMADAS  # a máquina não chama outro job
         if acao == "startJobRun.sync":
             assert p["Arguments"] == {"--dt_processamento": DIA}
             if camada in self.nao_iniciam:
@@ -180,7 +167,6 @@ class Glue:
                 )
             return {"JobRunState": "SUCCEEDED"}
         if acao == "getJobRun":
-            assert camada != "qualidade"  # o job de qualidade não tem nova tentativa a procurar
             estados = self.novas_tentativas.get(camada)
             if p["RunId"] != f"jr_{camada}_attempt_1" or not estados or self.demora > 0:
                 self.demora -= 1
@@ -191,13 +177,8 @@ class Glue:
 
 
 def _jobs(chamadas):
-    """Jobs disparados, na ordem; o de qualidade aparece com a camada que avaliou."""
-    nomes = []
-    for acao, p in chamadas:
-        if acao == "startJobRun.sync":
-            job = p["JobName"].rsplit("-", 1)[-1]
-            nomes.append(f"qualidade:{p['Arguments']['--camada']}" if job == "qualidade" else job)
-    return nomes
+    """Jobs disparados, na ordem."""
+    return [p["JobName"].rsplit("-", 1)[-1] for acao, p in chamadas if acao == "startJobRun.sync"]
 
 
 def _ate(etapa):
@@ -217,38 +198,29 @@ def test_todo_destino_existe_e_todo_estado_e_alcancavel(maquina):
 def test_caminho_normal_roda_na_ordem_e_fecha_o_dia(maquina):
     final, erro, chamadas = executar(maquina, Glue())
     assert (final, erro) == ("dia fechado", None)
-    assert [acao for acao, _ in chamadas] == ["startJobRun.sync"] * 6  # só dispara jobs
+    assert [acao for acao, _ in chamadas] == ["startJobRun.sync"] * 3  # só dispara jobs
     assert _jobs(chamadas) == ORDEM
     assert {p["JobName"] for _, p in chamadas} == {
-        f"saldo-contrato-prd-{job}" for job in ("bronze", "silver", "gold", "qualidade")
+        f"saldo-contrato-prd-{job}" for job in ("bronze", "silver", "gold")
     }
 
 
 def test_a_maquina_so_fala_com_o_glue_por_jobs(maquina):
-    """Quem chama o Glue Data Quality é o job de qualidade: a máquina só roda e consulta jobs."""
+    """Quem chama o Glue Data Quality é o job de cada camada: a máquina só roda e consulta jobs."""
     recursos = {e["Resource"] for e in maquina["States"].values() if e["Type"] == "Task"}
     assert recursos == {"arn:aws:states:::glue:startJobRun.sync", "arn:aws:states:::aws-sdk:glue:getJobRun"}
-    assert len(maquina["States"]) == 37
+    assert len(maquina["States"]) == 31
+    assert not [nome for nome in maquina["States"] if "qualidade" in nome]  # sem passo de qualidade à parte
 
 
 @pytest.mark.parametrize("camada", CAMADAS)
 def test_qualidade_reprovada_nao_roda_a_etapa_seguinte(maquina, camada):
-    final, erro, chamadas = executar(maquina, Glue(reprovam=[camada]))
-    assert (final, erro) == (f"qualidade da {camada} não aprovada", "QualidadeNaoAprovada")
-    assert _jobs(chamadas) == _ate(f"qualidade:{camada}")
-    # Sem nova tentativa: a falha do job de qualidade para a execução na hora.
-    assert "getJobRun" not in [acao for acao, _ in chamadas]
-
-
-def test_gold_reprovada_nao_fecha_o_dia(maquina):
-    final, erro, chamadas = executar(maquina, Glue(reprovam=["gold"]))
-    assert final != "dia fechado" and erro == "QualidadeNaoAprovada" and _jobs(chamadas) == ORDEM
-
-
-@pytest.mark.parametrize("camada", CAMADAS)
-def test_job_de_qualidade_que_nem_inicia_para_a_execucao(maquina, camada):
-    final, erro, chamadas = executar(maquina, Glue(qualidade_nao_inicia=[camada]))
-    assert erro == "QualidadeNaoAprovada" and _jobs(chamadas) == _ate(f"qualidade:{camada}")
+    """Regra reprovada no portão = job da camada em falha, na primeira execução e na nova tentativa
+    (repetir não muda um dado reprovado): a máquina para ali e o dia não fecha."""
+    glue = Glue(falham=[camada], novas_tentativas={camada: ["RUNNING", "FAILED"]})
+    final, erro, chamadas = executar(maquina, glue)
+    assert (final, erro) == (f"{camada} falhou", "JobFalhou")
+    assert _jobs(chamadas) == _ate(camada)
 
 
 @pytest.mark.parametrize("camada", ["bronze", "silver", "gold"])
@@ -268,7 +240,7 @@ def test_nova_tentativa_que_tambem_falha_para_a_execucao(maquina):
     final, erro, chamadas = executar(
         maquina, Glue(falham=["silver"], novas_tentativas={"silver": ["RUNNING", "FAILED"]})
     )
-    assert erro == "JobFalhou" and _jobs(chamadas) == _ate("silver")  # a silver não é avaliada
+    assert erro == "JobFalhou" and _jobs(chamadas) == _ate("silver")  # a gold não roda
 
 
 def test_nova_tentativa_que_demora_a_aparecer_e_esperada(maquina):

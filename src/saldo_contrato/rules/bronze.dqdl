@@ -6,3 +6,7 @@ Rules = [
     IsComplete "_arquivo_origem",
     IsComplete "_ingerido_em"
 ]
+
+Analyzers = [
+    RowCount
+]

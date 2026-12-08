@@ -1,6 +1,8 @@
-"""Job Glue (PySpark): portão de qualidade de uma camada, um dia por execução.
+"""Job Glue (PySpark): reavaliação avulsa do portão de qualidade de uma camada, um dia por execução.
 
-Roda depois do job de cada camada. Avalia a tabela principal da camada com as regras DQDL
+No fechamento do dia o portão roda dentro do job de cada camada (quality_gate.portao_da_camada),
+sem cluster à parte. Este job fica para reavaliar uma camada à mão, sem regravá-la: depois de
+mudar uma regra, por exemplo. Avalia a tabela principal da camada com as regras DQDL
 (src/saldo_contrato/rules/<camada>.dqdl) e, se todas passarem, registra no controle a etapa
 qualidade_<camada>. Sem essa etapa, o job seguinte não roda: a silver exige qualidade_bronze, a
 gold exige qualidade_silver, e o dia só está fechado com qualidade_gold.
@@ -26,11 +28,7 @@ from saldo_contrato.params import ler_parametros
 JOB = "qualidade_job"
 # Etapa que tem de estar concluída antes de avaliar a camada (None: a bronze não grava etapa).
 EXIGE = {"bronze": None, "silver": control.SILVER, "gold": control.GOLD}
-ETAPA = {
-    "bronze": control.QUALIDADE_BRONZE,
-    "silver": control.QUALIDADE_SILVER,
-    "gold": control.QUALIDADE_GOLD,
-}
+ETAPA = quality_gate.ETAPA
 
 
 def cliente_glue():

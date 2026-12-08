@@ -138,7 +138,7 @@ A quarentena (separar a linha boa da ruim e guardar a ruim com o motivo) é feit
 2. A avaliação dentro do job depende do runtime do Glue (biblioteca `awsgluedq`): não roda na imagem Spark + Iceberg usada aqui nem nos testes com pytest. As regras em PySpark rodam iguais no Docker, nos testes automatizados e no Glue.
 3. A regra de unicidade entre dias, contra o histórico e com critério de desempate, não é uma regra de coluna.
 
-O Glue Data Quality entra depois de cada camada, como portão. As regras estão em DQDL, um arquivo por camada (`src/saldo_contrato/rules/`), e o Terraform registra esses mesmos arquivos no serviço:
+O Glue Data Quality entra no fim do job de cada camada, como portão. As regras estão em DQDL, um arquivo por camada (`src/saldo_contrato/rules/`), e o Terraform registra esses mesmos arquivos no serviço:
 
 | Camada | Tabela avaliada | Regras | O que acontece se reprovar |
 |---|---|---|---|
@@ -146,7 +146,7 @@ O Glue Data Quality entra depois de cada camada, como portão. As regras estão 
 | Silver | `silver.lancamento` | 15: chave única no dia (a unicidade contra os dias anteriores é do job da silver), completude dos campos do contrato, valor positivo, domínios, data não futura (sem a regra de COSIF no domínio, que o job aplica) | A gold do dia não roda |
 | Gold | `gold.saldo_contrato_diario` | 12: chave (dia, contrato) única, completude, créditos e débitos não negativos, movimento = créditos − débitos | O dia não fecha |
 
-Quem pede a avaliação é o job `qualidade_job`, chamado pelo orquestrador depois de cada camada. Ele espera o resultado e, se todas as regras passarem, registra a etapa `qualidade_<camada>` na tabela de controle. O job seguinte confere essa etapa antes de rodar, então o portão vale mesmo para quem dispara um job à mão. O serviço guarda a nota e o resultado de cada regra no catálogo e publica o resultado no EventBridge.
+Quem avalia é o job da própria camada, como último passo, depois de gravar: ele roda o transform do Glue Data Quality sobre o dia e, se todas as regras passarem, registra a etapa `qualidade_<camada>` na tabela de controle. O job seguinte confere essa etapa antes de rodar, então o portão vale mesmo para quem dispara um job à mão. O serviço guarda a nota e o resultado de cada regra e publica o resultado no EventBridge. O job `qualidade_job` fica para reavaliar uma camada à mão.
 
 Como a quarentena já tirou as linhas reprovadas, numa camada correta todas as regras passam. Uma regra reprovada significa que o job da camada deixou passar o que não devia, e gera alerta.
 

@@ -210,6 +210,8 @@ def test_silver_sem_a_bronze_avaliada_e_bloqueada(spark, cenario):
     """O portão está na tabela de controle: não depende de o orquestrador respeitar a ordem."""
     cenario.gravar_origem([lancamento("ok1", D1)])
     carregar_job("bronze_job").executar(cenario.argv(D1, caminho_origem=cenario.caminho_origem))
+    # A aprovação da bronze deixou de valer (por exemplo, uma reavaliação reprovada).
+    control.invalidar_a_partir_de(spark, date.fromisoformat(D1), control.QUALIDADE_BRONZE)
     with pytest.raises(silver_job.ErroDeQualidade, match="não tem a avaliação de qualidade aprovada"):
         silver_job.executar(cenario.argv(D1, caminho_cosif=cenario.caminho_cosif))
     assert not spark.catalog.tableExists(silver_job.SILVER)

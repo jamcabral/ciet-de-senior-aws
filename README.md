@@ -4,7 +4,7 @@ Pipeline diário que ingere os lançamentos contábeis (`fin_contabilidade_saldo
 
 - **Engine:** PySpark, no formato de job do AWS Glue 6.1 (Spark 4.1.3, Python 3.14, com o modo ANSI ligado, que é o padrão). No Glue 6.1 a linhagem (por tabela e por coluna) vai para o Glue Data Catalog sem mudar o script.
 - **Tabelas:** Apache Iceberg `format-version 3`, particionadas por dia, no Glue Data Catalog.
-- **Camadas:** bronze (fiel ao arquivo) → silver (tipada, validada, sem duplicata) → gold (agregada), com um **portão de qualidade do AWS Glue Data Quality depois de cada camada** e quarentena do que é rejeitado.
+- **Camadas:** bronze (fiel ao arquivo) → silver (tipada, validada, sem duplicata) → gold (agregada), com um **portão de qualidade do AWS Glue Data Quality no fim do job de cada camada** e quarentena do que é rejeitado.
 - **Governança e operação, em serviços da AWS:** linhagem e dicionário de dados no Glue Data Catalog, Lake Formation (classificação por etiquetas e perfis de leitura), Step Functions, CloudWatch, EventBridge e SNS, tudo em Terraform, com esteira de homologação e produção no GitHub Actions.
 
 O que foi executado: **tudo em Docker local**, com as mesmas versões de Spark, Python e Iceberg do Glue 6.1. Nada foi implantado na AWS: o Terraform passou em `validate` e em testes só de plano (`make tf-test`, sem conta), a DAG foi validada na imagem oficial do Airflow e os workflows de CI/CD nunca rodaram.
@@ -18,7 +18,7 @@ Os dois arquivos do desafio (`fin_contabilidade_saldo_contrato.csv` e `cosif_dom
 ```
 make build     # imagem com Spark 4.1.3 + Iceberg 1.11.0 (~2 min na primeira vez)
 make clean     # se já rodou uma versão anterior: o formato das tabelas mudou
-make demo      # os três dias da amostra: bronze, silver e gold, com o portão de qualidade depois de cada uma (alguns minutos)
+make demo      # os três dias da amostra: bronze, silver e gold, cada job com o seu portão de qualidade (alguns minutos)
 make test      # 287 testes (alguns minutos)
 ```
 
@@ -34,7 +34,7 @@ make sql Q="SHOW TBLPROPERTIES glue_catalog.gold.saldo_contrato_diario ('format-
 Um dia de cada vez, reprocessamento e bloqueios:
 
 ```
-make dia DIA=2026-08-21                      # reprocessa o dia 21 (os seis passos: três camadas e três portões)
+make dia DIA=2026-08-21                      # reprocessa o dia 21 (bronze, silver e gold, cada uma com o seu portão)
 make silver DIA=2026-08-22 LIMITE=0.01       # bloqueia: quarentena de 7,9% contra limite de 1%
 make gold DIA=2026-08-22                     # bloqueia: a silver do dia 22 foi invalidada pelo reprocesso do 21
 make dia DIA=2026-08-22                      # refaz o dia 22
@@ -83,7 +83,7 @@ docker/                imagem local (Spark e Iceberg do Glue 6.1) e a pasta de c
                        (imagem própria: a AWS publica imagem oficial do Glue até a 6.0, com Spark 4.1.1 e
                        Python 3.13; a do 6.1, com Spark 4.1.3 e Python 3.14, ainda não existe)
 .github/workflows/     ci.yml (lint, testes, Terraform, DAG, segurança) e deploy.yml (branch hml -> homologação; branch main -> produção)
-docs/                  architecture.md, quarantine.md, runbook.md, architecture.drawio (três páginas) e img/
+docs/                  architecture.md, quarantine.md, runbook.md, observability.md, architecture.drawio (três páginas) e img/
 CONTRIBUTING.md        como uma mudança vai do computador de quem desenvolve até produção
 ```
 
@@ -110,11 +110,11 @@ Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); q
 - **Sinal do saldo:** crédito e juros somam; débito, tarifa e IOF subtraem; estorno inverte.
 - **Idempotência:** cada job substitui o dia inteiro num commit.
 - **Ordem e atomicidade entre tabelas:** tabela de controle com a etapa concluída por dia, gravada por último; fora de ordem ou sobre etapa incompleta, o job bloqueia.
-- **Qualidade em todas as camadas, pelo AWS Glue Data Quality:** depois de cada camada, o job de qualidade pede ao serviço a avaliação da tabela com as regras DQDL da camada e só registra o portão no controle se todas passarem. A silver exige o portão da bronze; a gold exige o da silver; **o dia só fecha com o portão da gold**. O portão está na tabela de controle, não só no orquestrador: disparar um job à mão não passa por cima dele. Regra reprovada gera alerta. A separação entre válidos e quarentena continua no job da silver (PySpark), igual no Docker e no Glue.
+- **Qualidade em todas as camadas, pelo AWS Glue Data Quality:** no fim do job de cada camada, o próprio job avalia o dia que gravou com as regras DQDL da camada (transform do Glue Data Quality, no mesmo cluster) e só registra o portão no controle se todas passarem. A silver exige o portão da bronze; a gold exige o da silver; **o dia só fecha com o portão da gold**. O portão está na tabela de controle, não só no orquestrador: disparar um job à mão não passa por cima dele. Regra reprovada gera alerta. A separação entre válidos e quarentena continua no job da silver (PySpark), igual no Docker e no Glue.
 - **Linhagem:** no Glue 6.1 cada job envia ao Glue Data Catalog o que leu e o que escreveu, por tabela e por coluna; além disso, toda linha carrega a execução e o arquivo de origem.
 - **Governança:** Lake Formation em modo híbrido: os jobs seguem com acesso por IAM (uma role por job, só com as camadas que usa) e quem consome o dado entra por etiquetas (camada, domínio, classificação), com as colunas que identificam o cliente restritas. Descrição de cada tabela e coluna no catálogo.
 - **Segurança:** criptografia com chave própria, só TLS, OIDC sem chave de acesso, limite de permissões nas roles que a esteira cria, análise estática e busca de segredos no CI. Macie, trilha de auditoria do CloudTrail e GuardDuty estão no Terraform, desligados por variável por causa do custo.
-- **Orquestração:** uma DAG do Airflow, pensada para o MWAA, que aqui roda num Airflow local em Docker; e, implantada pelo Terraform, uma máquina de estados do Step Functions com a mesma sequência de seis passos, disparada à mão. Sem agendamento em nenhuma das duas.
+- **Orquestração:** uma DAG do Airflow, pensada para o MWAA, que aqui roda num Airflow local em Docker; e, implantada pelo Terraform, uma máquina de estados do Step Functions com a mesma sequência de três jobs, disparada à mão. Sem agendamento em nenhuma das duas.
 - **Homologação e produção:** uma conta AWS para cada, o mesmo Terraform com valores por ambiente, e uma esteira com uma branch por ambiente: o merge na branch `hml` implanta em homologação; o merge na `main` implanta em produção, e só passa se o conteúdo for idêntico ao que já está implantado em homologação. A esteira entrega código e infraestrutura e não executa o pipeline de dados: rodar os jobs com dados é ação de quem opera o ambiente. Detalhes em `docs/architecture.md`.
 
 ## Inconsistências do enunciado e premissas adotadas

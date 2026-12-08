@@ -25,34 +25,24 @@ silver: ## Qualidade e tipagem de um dia: make silver DIA=2026-08-20 [LIMITE=0.0
 	@$(RODAR) python jobs/silver_job.py --dt_processamento "$(DIA)" --caminho_cosif $(COSIF) \
 	  $(if $(LIMITE),--limite_quarentena $(LIMITE))
 
-silver-todos: ## Silver dos três dias da amostra, em ordem (cada dia: avalia a bronze e roda a silver)
-	@for dia in $(DIAS); do \
-	  $(MAKE) --no-print-directory qualidade CAMADA=bronze DIA=$$dia && \
-	  $(MAKE) --no-print-directory silver DIA=$$dia || exit 1; \
-	done
+silver-todos: ## Silver dos três dias da amostra, em ordem
+	@for dia in $(DIAS); do $(MAKE) --no-print-directory silver DIA=$$dia || exit 1; done
 
-qualidade: ## Portão de qualidade de uma camada (regras DQDL): make qualidade CAMADA=silver DIA=2026-08-20
+qualidade: ## Reavalia à mão o portão de uma camada, sem regravá-la: make qualidade CAMADA=silver DIA=2026-08-20
 	@$(RODAR) python jobs/quality_job.py --dt_processamento "$(DIA)" --camada "$(CAMADA)"
 
-gold: ## Saldos, classificação e reconciliação de um dia (o dia fecha na avaliação da gold): make gold DIA=2026-08-20
+gold: ## Saldos, classificação e reconciliação de um dia (aprovada no portão, o dia fecha): make gold DIA=2026-08-20
 	@$(RODAR) python jobs/gold_job.py --dt_processamento "$(DIA)"
 
-gold-todos: ## Gold dos três dias da amostra, em ordem (cada dia: avalia a silver, roda a gold e avalia a gold)
-	@for dia in $(DIAS); do \
-	  $(MAKE) --no-print-directory qualidade CAMADA=silver DIA=$$dia && \
-	  $(MAKE) --no-print-directory gold DIA=$$dia && \
-	  $(MAKE) --no-print-directory qualidade CAMADA=gold DIA=$$dia || exit 1; \
-	done
+gold-todos: ## Gold dos três dias da amostra, em ordem
+	@for dia in $(DIAS); do $(MAKE) --no-print-directory gold DIA=$$dia || exit 1; done
 
-dia: ## Um dia completo, com os portões de qualidade: make dia DIA=2026-08-21
+dia: ## Um dia completo (cada job termina no portão de qualidade da sua camada): make dia DIA=2026-08-21
 	@$(MAKE) --no-print-directory bronze DIA=$(DIA) && \
-	  $(MAKE) --no-print-directory qualidade CAMADA=bronze DIA=$(DIA) && \
 	  $(MAKE) --no-print-directory silver DIA=$(DIA) && \
-	  $(MAKE) --no-print-directory qualidade CAMADA=silver DIA=$(DIA) && \
-	  $(MAKE) --no-print-directory gold DIA=$(DIA) && \
-	  $(MAKE) --no-print-directory qualidade CAMADA=gold DIA=$(DIA)
+	  $(MAKE) --no-print-directory gold DIA=$(DIA)
 
-demo: ## Pipeline completo dos três dias, um dia de cada vez, com o portão de qualidade depois de cada camada
+demo: ## Pipeline completo dos três dias, um dia de cada vez (bronze, silver e gold, cada uma com o seu portão)
 	@for dia in $(DIAS); do $(MAKE) --no-print-directory dia DIA=$$dia || exit 1; done
 
 quarentena: ## Resumo da quarentena por dia e motivo

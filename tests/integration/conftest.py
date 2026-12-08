@@ -16,14 +16,13 @@ def carregar_job(nome: str):
 
 
 def avaliar(cenario, dia, camada):
-    """Portão de qualidade da camada (localmente, o avaliador de DQDL do pacote)."""
+    """Reavaliação avulsa do portão de uma camada (localmente, o avaliador de DQDL do pacote)."""
     carregar_job("quality_job").executar(cenario.argv(dia, camada=camada))
 
 
 def ingerir(cenario, dia):
-    """Bronze do dia, avaliada e aprovada: o que a silver exige para rodar."""
+    """Bronze do dia. O job termina no portão de qualidade: aprovada, a silver pode rodar."""
     carregar_job("bronze_job").executar(cenario.argv(dia, caminho_origem=cenario.caminho_origem))
-    avaliar(cenario, dia, "bronze")
 
 
 def lancamento(id_transacao, dia, **alteracoes):
