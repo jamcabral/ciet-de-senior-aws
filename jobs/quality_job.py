@@ -77,7 +77,7 @@ def executar(argv: list[str] | None = None) -> None:
         control.invalidar_a_partir_de(spark, dia, ETAPA[camada])
 
         if p.ambiente == "aws":
-            resultado = quality_gate.avaliar_no_glue(
+            resultado, alertas = quality_gate.avaliar_no_glue(
                 cliente_glue(),
                 camada,
                 dia,
@@ -86,9 +86,14 @@ def executar(argv: list[str] | None = None) -> None:
                 workers=int(p.workers_avaliacao),
             )
         else:
-            resultado = quality_gate.avaliar_local(spark, camada, dia)
+            resultado, alertas = quality_gate.avaliar_local(spark, camada, dia)
         reprovadas = sum(1 for _, aprovada, _ in resultado if not aprovada)
         log.info("qualidade_avaliada", camada=camada, regras=len(resultado), regras_reprovadas=reprovadas)
+        # Regra de alerta reprovada avisa e não bloqueia: fica no log, e na AWS o resultado do
+        # conjunto de alerta dispara o aviso por e-mail (EventBridge -> SNS).
+        for regra, aprovada, detalhe in alertas:
+            if not aprovada:
+                log.info("alerta_de_qualidade", camada=camada, regra=regra[:300], detalhe=detalhe[:300])
         quality_gate.exigir_aprovacao(camada, resultado)
 
         # A avaliação leva minutos. Se nesse intervalo o job da camada caiu no meio ou rodou de

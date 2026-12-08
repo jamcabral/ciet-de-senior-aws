@@ -103,6 +103,17 @@ O que o script pode acusar:
 3. Um job interrompido por tempo foi parado pelo script; conferir no console do Glue antes de repetir.
 4. Linhagem ausente: conferir se a role do job tem `glue:PostLineageEvent` e se o job rodou no Glue 6.1; a linhagem pode levar alguns minutos para aparecer (o tempo real não foi medido).
 
+## Testar em volume com dados fictícios
+
+`scripts/generate_synthetic_data.py` gera lançamentos inventados no formato do contrato, um arquivo por agência, em `fin_contabilidade_saldo_contrato/AAAA/MM/DD/<agência>/lancamentos.csv`, mais um domínio COSIF fictício. O universo tem 320 agências e 80 milhões de contas, com 3 a 5 contratos por conta; cerca de 8% das linhas saem com defeito de propósito (campo vazio, valor não positivo, data futura, COSIF inexistente, id repetido), e o resumo impresso diz quantas de cada.
+
+```bash
+python3 scripts/generate_synthetic_data.py --dia 2026-12-07 --agencias 1 --saida /tmp/landing   # 1 milhão de linhas, ~150 MB
+aws s3 sync /tmp/landing s3://<bucket de dados de hml>/landing/ --profile <perfil de hml>
+```
+
+Subir o volume em degraus (1, 32, 320 agências) e olhar o custo de cada execução antes do degrau seguinte: as 320 agências são ~50 GB por dia. O Glue cobra por máquina ligada (DPU-hora), não por giga.
+
 ## O deploy da esteira falhou no Lake Formation
 
 `ConcurrentModificationException` ou `Database ... not found` ao criar uma inclusão (opt-in): o Lake Formation recusa inclusões simultâneas e demora alguns segundos para enxergar um database novo. A esteira já aplica um recurso de cada vez por isso. Se ainda acontecer, repetir a esteira: o Terraform continua de onde parou, sem refazer o que já existe.

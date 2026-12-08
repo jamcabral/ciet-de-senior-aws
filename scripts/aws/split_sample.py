@@ -3,7 +3,7 @@
 O landing de produção recebe uma pasta por dia; a amostra do desafio é um arquivo só, com três
 dias. Este script gera, numa pasta local, a mesma estrutura que os jobs esperam no S3:
 
-    <saida>/fin_contabilidade_saldo_contrato/2026-08-20/lancamentos.csv  (e os outros dias)
+    <saida>/fin_contabilidade_saldo_contrato/2026/08/20/lancamentos.csv  (e os outros dias)
     <saida>/cosif_dominio/cosif_dominio.csv
 
 Roda uma vez, à mão, antes da primeira validação em homologação (a amostra é confidencial e não
@@ -34,7 +34,7 @@ def dividir(amostra: Path, cosif: Path, saida: Path) -> dict[str, int]:
             linhas_por_dia.setdefault(dia, []).append(linha)
 
     for dia, linhas in linhas_por_dia.items():
-        pasta = saida / "fin_contabilidade_saldo_contrato" / dia
+        pasta = saida / "fin_contabilidade_saldo_contrato" / dia.replace("-", "/")
         pasta.mkdir(parents=True, exist_ok=True)
         (pasta / "lancamentos.csv").write_bytes(cabecalho + b"".join(linhas))
 

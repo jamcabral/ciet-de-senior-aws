@@ -42,6 +42,7 @@ def test_cada_avaliacao_aprovada_libera_a_etapa_seguinte_e_a_da_gold_fecha_o_dia
     assert [e["evento"] for e in eventos] == [
         "job_iniciado",
         "qualidade_avaliada",
+        "alerta_de_qualidade",  # o cenário tem menos de 3 contratos por conta: avisa e não bloqueia
         "dia_fechado",
         "job_concluido",
     ]

@@ -70,6 +70,7 @@ def ler_origem(spark: SparkSession, caminho: str, formato: str = "csv") -> DataF
     colunas = [*COLUNAS_CONTRATO, COLUNA_LINHA_BRUTA]
     return (
         spark.read.option("header", True)
+        .option("recursiveFileLookup", True)  # a pasta do dia pode ter uma subpasta por agência
         .option("mode", "PERMISSIVE")
         .option("columnNameOfCorruptRecord", COLUNA_LINHA_BRUTA)
         .schema(StructType([StructField(c, StringType()) for c in colunas]))
@@ -82,17 +83,21 @@ def _conferir_cabecalhos(spark: SparkSession, caminho: str) -> None:
 
     No modo PERMISSIVE o Spark só avisa no log quando o cabeçalho diverge e lê as linhas pela
     posição; por isso a conferência é feita aqui, antes. São poucos arquivos por dia (landing
-    por dia), e só a primeira linha de cada um é lida.
+    por dia, um arquivo por agência), e só a primeira linha de cada um é lida. A pasta é
+    percorrida com as subpastas.
     """
     jvm, configuracao = spark._jvm, spark._jsc.hadoopConfiguration()
     raiz = jvm.org.apache.hadoop.fs.Path(caminho)
     sistema = raiz.getFileSystem(configuracao)
     try:
-        arquivos = [s.getPath() for s in sistema.listStatus(raiz) if s.isFile()]
+        encontrados, arquivos = sistema.listFiles(raiz, True), []  # True: com as subpastas
+        while encontrados.hasNext():
+            arquivos.append(encontrados.next().getPath())
     except Py4JJavaError as erro:
         raise ErroDeOrigem(f"Origem não encontrada: {caminho}.") from erro
     # Marcadores do Hadoop/Spark (_SUCCESS, .crc) não são dados.
     arquivos = [a for a in arquivos if not a.getName().startswith(("_", "."))]
+    arquivos = [a for a in arquivos if not a.getParent().getName().startswith(("_", "."))]
     if not arquivos:
         raise ErroDeOrigem(f"Origem sem nenhum arquivo de dados: {caminho}.")
     esperado = ",".join(COLUNAS_CONTRATO).lower()

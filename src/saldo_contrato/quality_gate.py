@@ -25,10 +25,18 @@ class QualidadeReprovada(Exception):
     """A tabela da camada não passou nas regras; a etapa seguinte não pode rodar."""
 
 
-def avaliar_local(spark: SparkSession, camada: str, dia: date) -> list[tuple[str, bool, str]]:
+Resultado = list[tuple[str, bool, str]]  # (regra, aprovada, detalhe)
+SUFIXO_ALERTA = "-alerta"  # o conjunto de regras de alerta se chama <conjunto da camada>-alerta
+
+
+def avaliar_local(spark: SparkSession, camada: str, dia: date) -> tuple[Resultado, Resultado]:
+    """Devolve (regras que bloqueiam, regras de alerta)."""
     tabela = spark.table(nome_tabela(camada, dqdl.TABELA_AVALIADA[camada]))
     do_dia = tabela.filter(f"{dqdl.COLUNA_DO_DIA[camada]} = DATE'{dia}'")
-    return dqdl.avaliar(do_dia, dqdl.ler_regras(camada))
+    alertas = []
+    if camada in dqdl.CAMADAS_COM_ALERTA:
+        alertas = dqdl.avaliar(do_dia, dqdl.ler_regras(camada, alerta=True))
+    return dqdl.avaliar(do_dia, dqdl.ler_regras(camada)), alertas
 
 
 def consulta_do_dia(camada: str, dia: date) -> str:
@@ -45,8 +53,12 @@ def consulta_do_dia(camada: str, dia: date) -> str:
 
 def avaliar_no_glue(
     glue, camada: str, dia: date, regras: str, role: str, workers: int = 5, dormir=time.sleep
-) -> list[tuple[str, bool, str]]:
-    """Pede ao Glue Data Quality a avaliação do dia na tabela da camada; devolve (regra, aprovada, detalhe).
+) -> tuple[Resultado, Resultado]:
+    """Pede ao Glue Data Quality a avaliação do dia na tabela da camada.
+
+    Devolve (regras que bloqueiam, regras de alerta), cada uma como (regra, aprovada, detalhe).
+    Nas camadas com alerta, o conjunto ``<regras>-alerta`` vai na mesma avaliação (um pedido, uma
+    cobrança); o serviço devolve um resultado por conjunto, com o nome do conjunto.
 
     ``glue`` é o cliente boto3 do Glue; ``regras`` é o nome do conjunto de regras registrado
     pelo Terraform; ``role`` é a role que o serviço assume para ler a tabela; ``workers`` é o
@@ -61,7 +73,7 @@ def avaliar_no_glue(
             }
         },
         Role=role,
-        RulesetNames=[regras],
+        RulesetNames=[regras, *([regras + SUFIXO_ALERTA] if camada in dqdl.CAMADAS_COM_ALERTA else [])],
         NumberOfWorkers=workers,
         Timeout=PRAZO_MINUTOS,
         # Publica no CloudWatch quantas regras passaram e quantas falharam (painel do pipeline).
@@ -81,14 +93,17 @@ def avaliar_no_glue(
     if not resposta.get("ResultIds"):
         raise QualidadeReprovada(f"Avaliação {avaliacao} do Glue Data Quality terminou sem resultado.")
 
-    resultado = []
+    resultado, alertas = [], []
     for id_resultado in resposta["ResultIds"]:
-        for regra in glue.get_data_quality_result(ResultId=id_resultado)["RuleResults"]:
+        do_conjunto = glue.get_data_quality_result(ResultId=id_resultado)
+        # Sem o nome do conjunto, a regra conta como das que bloqueiam (o lado seguro).
+        destino = alertas if do_conjunto.get("RulesetName", "").endswith(SUFIXO_ALERTA) else resultado
+        for regra in do_conjunto["RuleResults"]:
             # O que não é PASS (FAIL ou ERROR) conta como reprovação.
-            resultado.append((regra["Name"], regra["Result"] == "PASS", regra.get("Description", "")))
+            destino.append((regra["Name"], regra["Result"] == "PASS", regra.get("Description", "")))
     if not resultado:
         raise QualidadeReprovada(f"Avaliação {avaliacao} do Glue Data Quality não trouxe nenhuma regra.")
-    return resultado
+    return resultado, alertas
 
 
 def exigir_aprovacao(camada: str, resultado: list[tuple[str, bool, str]]) -> None:

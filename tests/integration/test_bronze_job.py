@@ -137,3 +137,29 @@ def test_landing_por_dia_le_so_a_pasta_do_dia_pedido(spark, argv, tmp_path):
     linhas = spark.table(bronze_job.TABELA).collect()
     assert [linha["id_transacao"] for linha in linhas] == ["t-2026-08-21"]
     assert linhas[0]["_arquivo_origem"].endswith("landing/2026-08-21/lancamentos.csv")
+
+
+def test_landing_por_ano_mes_dia_le_as_subpastas_de_agencia(spark, argv, tmp_path):
+    """Uma subpasta por agência dentro do dia: todas são lidas; o dia vizinho, não."""
+    for dia, agencia in (("2026-08-21", "0026"), ("2026-08-21", "0417"), ("2026-08-20", "0026")):
+        pasta = tmp_path / "landing" / dia.replace("-", "/") / agencia
+        pasta.mkdir(parents=True)
+        (pasta / "lancamentos.csv").write_text(
+            "\r\n".join([",".join(COLUNAS_CONTRATO), _linha(f"t-{dia}-{agencia}", dia)]) + "\r\n", newline=""
+        )
+    argumentos = argv("2026-08-21")
+    argumentos[argumentos.index("--caminho_origem") + 1] = str(tmp_path / "landing" / "{ano}/{mes}/{dia}")
+    bronze_job.executar(argumentos)
+    linhas = spark.table(bronze_job.TABELA).orderBy("id_transacao").collect()
+    assert [linha["id_transacao"] for linha in linhas] == ["t-2026-08-21-0026", "t-2026-08-21-0417"]
+    assert linhas[1]["_arquivo_origem"].endswith("landing/2026/08/21/0417/lancamentos.csv")
+
+
+def test_cabecalho_fora_do_contrato_numa_subpasta_bloqueia(argv, tmp_path):
+    pasta = tmp_path / "landing" / "2026" / "08" / "21" / "0026"
+    pasta.mkdir(parents=True)
+    (pasta / "lancamentos.csv").write_text("a,b,c\r\n1,2,3\r\n", newline="")
+    argumentos = argv("2026-08-21")
+    argumentos[argumentos.index("--caminho_origem") + 1] = str(tmp_path / "landing" / "{ano}/{mes}/{dia}")
+    with pytest.raises(Exception, match="cabeçalho fora do contrato"):
+        bronze_job.executar(argumentos)

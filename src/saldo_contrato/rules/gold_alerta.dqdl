@@ -1,0 +1,4 @@
+Rules = [
+    CustomSql "select count(*) from (select count(*) as c from primary group by id_conta) as por_conta cross join (select percentile(c, 0.25) as q1, percentile(c, 0.75) as q3 from (select count(*) as c from primary group by id_conta) as distribuicao) as quartis where c > q3 + 1.5 * (q3 - q1)" = 0,
+    CustomSql "select count(*) from (select avg(c) as media from (select count(*) as c from primary group by id_conta) as por_conta) as resumo where media < 3 or media > 5" = 0
+]

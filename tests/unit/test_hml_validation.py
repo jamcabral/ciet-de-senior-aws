@@ -392,7 +392,8 @@ def test_split_sample_gera_um_arquivo_por_dia_com_cabecalho(tmp_path):
     cosif.write_text("cod_cosif\n1\n")
 
     assert split_sample.dividir(amostra, cosif, tmp_path / "landing") == {"2026-08-20": 2, "2026-08-21": 1}
-    do_dia = tmp_path / "landing" / "fin_contabilidade_saldo_contrato" / "2026-08-20" / "lancamentos.csv"
+    pasta = tmp_path / "landing" / "fin_contabilidade_saldo_contrato"
+    do_dia = pasta / "2026" / "08" / "20" / "lancamentos.csv"
     assert do_dia.read_bytes() == (cabecalho + linha.format("2026-08-20") * 2).encode()  # CRLF preservado
     assert (tmp_path / "landing" / "cosif_dominio" / "cosif_dominio.csv").read_text() == "cod_cosif\n1\n"
 

@@ -23,6 +23,11 @@ run "homologacao" {
   command = plan
 
   assert {
+    condition     = alltrue([for j in aws_glue_job.job : j.execution_class == "FLEX"])
+    error_message = "Em hml os jobs usam a capacidade ociosa (FLEX): não há horário para terminar."
+  }
+
+  assert {
     condition = [for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.id] == [
       "landing-5-anos-quente-10-frio", "warehouse-expira", "warehouse-remove-marcador-de-exclusao",
     ]

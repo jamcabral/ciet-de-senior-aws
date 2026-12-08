@@ -50,13 +50,14 @@ locals {
     "--job-bookmark-option"          = "job-bookmark-disable" # a idempotência vem da sobrescrita do dia
   }
 
-  # Landing por dia. Em Parquet, a pasta segue o padrão de partição ("dt_processamento=AAAA-MM-DD"),
-  # para o job recuperar a coluna da partição do caminho.
-  pasta_do_dia = var.formato_origem == "parquet" ? "dt_processamento={dt_processamento}" : "{dt_processamento}"
+  # Landing por dia. Em CSV, ano/mês/dia, com uma subpasta por agência dentro (o job lê todas).
+  # Em Parquet, a pasta segue o padrão de partição ("dt_processamento=AAAA-MM-DD"), para o job
+  # recuperar a coluna da partição do caminho.
+  pasta_do_dia = var.formato_origem == "parquet" ? "dt_processamento={dt_processamento}" : "{ano}/{mes}/{dia}"
 
   # Parâmetros próprios de cada job. --dt_processamento é passado a cada execução (pela DAG).
   argumentos_do_job = {
-    # Landing por dia: o job troca {dt_processamento} pelo dia pedido e lê só a pasta daquele dia.
+    # Landing por dia: o job troca {ano}, {mes} e {dia} pelo dia pedido e lê só a pasta daquele dia.
     bronze = {
       "--caminho_origem"    = "${local.landing}/fin_contabilidade_saldo_contrato/${local.pasta_do_dia}/"
       "--formato_origem"    = var.formato_origem
@@ -88,7 +89,7 @@ resource "aws_glue_job" "job" {
   number_of_workers = each.value.number_of_workers
   timeout           = each.value.timeout_minutos
   max_retries       = each.value.max_retries
-  execution_class   = "STANDARD" # FLEX é mais barato, mas sem garantia de início: não serve a SLA
+  execution_class   = var.classe_de_execucao
 
   command {
     name            = "glueetl"

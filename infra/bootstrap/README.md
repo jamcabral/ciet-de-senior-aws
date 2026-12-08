@@ -107,7 +107,7 @@ A esteira vem desativada: os jobs de deploy só rodam se a variável de reposit�
 
 ### 6. Enviar a amostra para o landing de hml (uma vez, opcional)
 
-A amostra do desafio é confidencial e não está no repositório. Depois do primeiro deploy em hml (o bucket de dados é criado pela esteira):
+A amostra do desafio é confidencial e não está no repositório. (Para testar com dados fictícios, em qualquer volume, ver `docs/runbook.md`, "Testar em volume com dados fictícios".) Depois do primeiro deploy em hml (o bucket de dados é criado pela esteira):
 
 ```bash
 # na raiz do repositório

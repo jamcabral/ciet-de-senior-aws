@@ -73,3 +73,23 @@ def test_os_arquivos_de_regras_sao_lidos_do_pacote_e_cabem_no_avaliador(camada, 
 def test_a_view_temporaria_nao_fica_na_sessao(spark):
     dqdl.avaliar(spark.createDataFrame([(1,)], "a INT"), "Rules = [\n    RowCount > 0\n]")
     assert not spark.catalog.tableExists("primary")
+
+
+def _contratos(por_conta: dict[str, int]):
+    return [(conta, f"{conta}-{i}") for conta, quantos in por_conta.items() for i in range(quantos)]
+
+
+@pytest.mark.parametrize(
+    "por_conta, fora_da_curva, media_na_faixa",
+    [
+        ({"a": 3, "b": 3, "c": 4, "d": 4, "e": 5}, True, True),  # tudo dentro
+        ({"a": 3, "b": 3, "c": 4, "d": 4, "e": 4, "f": 4, "g": 5, "h": 9}, False, True),  # h: 9 > 4 + 1,5 x 1
+        ({"a": 1, "b": 2, "c": 2, "d": 3}, True, False),  # média 2: abaixo da faixa do enunciado
+    ],
+)
+def test_alerta_de_contratos_por_conta(spark, por_conta, fora_da_curva, media_na_faixa):
+    """Cerca de Tukey (Q3 + 1,5 x intervalo interquartil) e média entre 3 e 5."""
+    df = spark.createDataFrame(_contratos(por_conta), "id_conta STRING, id_contrato STRING")
+    resultado = dqdl.avaliar(df, dqdl.ler_regras("gold", alerta=True))
+    assert [aprovada for _, aprovada, _ in resultado] == [fora_da_curva, media_na_faixa]
+

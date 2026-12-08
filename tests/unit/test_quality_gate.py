@@ -20,6 +20,11 @@ class GlueSimulado:
         return {"Status": estado, "ResultIds": self.ids if estado == "SUCCEEDED" else []}
 
     def get_data_quality_result(self, ResultId):
+        if ResultId == "dqresult-alerta":
+            return {
+                "RulesetName": "saldo-contrato-hml-gold-alerta",
+                "RuleResults": [{"Name": "Rule_1", "Description": "3 violações", "Result": "FAIL"}],
+            }
         return {
             "RuleResults": [
                 {"Name": f"Rule_{i}", "Description": d, "Result": r} for i, (d, r) in enumerate(self.regras)
@@ -43,7 +48,8 @@ def test_pede_a_avaliacao_da_tabela_da_camada_e_devolve_o_resultado_de_cada_regr
     glue = GlueSimulado(
         ["STARTING", "RUNNING", "SUCCEEDED"], regras=(("RowCount > 0", "PASS"), ("IsComplete x", "FAIL"))
     )
-    resultado = _avaliar(glue, "gold")
+    resultado, alertas = _avaliar(glue, "gold")
+    assert alertas == []
     assert glue.pedido == {
         # Só o dia avaliado: o tempo da avaliação não cresce com o histórico da tabela.
         "DataSource": {
@@ -56,7 +62,7 @@ def test_pede_a_avaliacao_da_tabela_da_camada_e_devolve_o_resultado_de_cada_regr
             }
         },
         "Role": "arn:role/qualidade",
-        "RulesetNames": ["saldo-contrato-hml-gold"],
+        "RulesetNames": ["saldo-contrato-hml-gold", "saldo-contrato-hml-gold-alerta"],
         "NumberOfWorkers": 7,
         "Timeout": quality_gate.PRAZO_MINUTOS,
         "AdditionalRunOptions": {"CloudWatchMetricsEnabled": True},
@@ -67,7 +73,7 @@ def test_pede_a_avaliacao_da_tabela_da_camada_e_devolve_o_resultado_de_cada_regr
 
 
 def test_regra_com_erro_conta_como_reprovacao():
-    resultado = _avaliar(GlueSimulado(["SUCCEEDED"], regras=(("CustomSql ...", "ERROR"),)))
+    resultado, _ = _avaliar(GlueSimulado(["SUCCEEDED"], regras=(("CustomSql ...", "ERROR"),)))
     with pytest.raises(quality_gate.QualidadeReprovada):
         quality_gate.exigir_aprovacao("silver", resultado)
 
@@ -97,4 +103,22 @@ def test_a_consulta_do_dia_usa_a_coluna_de_data_de_cada_camada():
 
 
 def test_tudo_aprovado_nao_levanta():
-    quality_gate.exigir_aprovacao("bronze", _avaliar(GlueSimulado(["SUCCEEDED"]), "bronze"))
+    resultado, alertas = _avaliar(GlueSimulado(["SUCCEEDED"]), "bronze")
+    quality_gate.exigir_aprovacao("bronze", resultado)
+    assert alertas == []
+    assert _avaliar(GlueSimulado(["SUCCEEDED"]), "silver")[1] == []
+
+
+def test_alerta_reprovado_vem_separado_e_nao_bloqueia():
+    """O conjunto <camada>-alerta vai na mesma avaliação; a reprovação dele não reprova a camada."""
+    glue = GlueSimulado(["SUCCEEDED"], ids=("dqresult-1", "dqresult-alerta"))
+    resultado, alertas = _avaliar(glue, "gold")
+    assert glue.pedido["RulesetNames"] == ["saldo-contrato-hml-gold", "saldo-contrato-hml-gold-alerta"]
+    assert alertas == [("Rule_1", False, "3 violações")]
+    quality_gate.exigir_aprovacao("gold", resultado)
+
+
+def test_camada_sem_alerta_pede_so_o_conjunto_dela():
+    glue = GlueSimulado(["SUCCEEDED"])
+    _avaliar(glue, "silver")
+    assert glue.pedido["RulesetNames"] == ["saldo-contrato-hml-silver"]

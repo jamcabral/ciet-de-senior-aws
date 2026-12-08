@@ -27,6 +27,17 @@ variable "warehouse_expiracao_dias" {
   }
 }
 
+variable "classe_de_execucao" {
+  description = "Classe de execução dos jobs Glue. STANDARD: máquinas dedicadas e início imediato (produção, que tem janela de fechamento). FLEX: capacidade ociosa da AWS, com tarifa menor; o job pode demorar a começar e pode ser interrompido e retomado. Serve a homologação e a teste, não a quem tem horário para terminar."
+  type        = string
+  default     = "STANDARD"
+
+  validation {
+    condition     = contains(["STANDARD", "FLEX"], var.classe_de_execucao)
+    error_message = "classe_de_execucao deve ser STANDARD ou FLEX."
+  }
+}
+
 variable "glue_version" {
   description = "Versão do Glue. A 6.1 traz Spark 4.1.3, Python 3.14 e Iceberg 1.11.0 (formato V3), e envia a linhagem ao Glue Data Catalog por padrão."
   type        = string

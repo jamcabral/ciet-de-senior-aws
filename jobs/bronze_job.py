@@ -6,8 +6,10 @@ da bronze); acima de --limite_rejeitadas (fração, padrão 0.15), o dia é bloq
 Uso local:  python jobs/bronze_job.py --dt_processamento 2026-08-20 --caminho_origem <csv>
 No Glue:    os mesmos argumentos, mais --ambiente aws e --warehouse s3://...
 
---caminho_origem pode conter {dt_processamento}, substituído pelo dia pedido. Em produção o
-landing é organizado por dia, para o job não reler arquivos de dias anteriores.
+--caminho_origem pode conter {dt_processamento} (AAAA-MM-DD) ou {ano}, {mes} e {dia}, substituídos
+pelo dia pedido. Em produção o landing é organizado por dia, para o job não reler arquivos de dias
+anteriores. Dentro da pasta do dia os arquivos podem estar em subpastas (uma por agência, por
+exemplo): o job lê todas.
 --formato_origem: csv (padrão; é o da amostra) ou parquet (o formato de origem do contrato).
 """
 
@@ -29,8 +31,13 @@ OPCIONAIS = {"formato_origem": "csv", "limite_rejeitadas": "0.15"}
 def executar(argv: list[str] | None = None) -> None:
     p = ler_parametros(JOB, extras=("caminho_origem",), opcionais=OPCIONAIS, argv=argv)
     dia = p.dt_processamento
-    # Landing por dia: "s3://.../{dt_processamento}/" vira a pasta do dia pedido, e o job lê só ela.
-    p.caminho_origem = p.caminho_origem.replace("{dt_processamento}", dia.isoformat())
+    # Landing por dia: "s3://.../{ano}/{mes}/{dia}/" vira a pasta do dia pedido, e o job lê só ela.
+    p.caminho_origem = (
+        p.caminho_origem.replace("{dt_processamento}", dia.isoformat())
+        .replace("{ano}", f"{dia:%Y}")
+        .replace("{mes}", f"{dia:%m}")
+        .replace("{dia}", f"{dia:%d}")
+    )
     log = LogJob(JOB, p.run_id, dia.isoformat())
     inicio = time.monotonic()
     log.info("job_iniciado", ambiente=p.ambiente, origem=p.caminho_origem, tabela=TABELA)

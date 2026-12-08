@@ -23,6 +23,11 @@ run "producao" {
   command = plan
 
   assert {
+    condition     = alltrue([for j in aws_glue_job.job : j.execution_class == "STANDARD"])
+    error_message = "Em prd os jobs são STANDARD: a janela de fechamento não admite espera por capacidade."
+  }
+
+  assert {
     condition = [for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.id] == [
       "landing-5-anos-quente-10-frio", "warehouse-intelligent-tiering",
     ]

@@ -40,9 +40,22 @@ _REGRA = re.compile(
 )
 
 
-def ler_regras(camada: str) -> str:
+# Camadas que têm, além das regras que bloqueiam, regras de alerta (rules/<camada>_alerta.dqdl):
+# são avaliadas na mesma execução, e uma reprovação avisa mas não impede o fechamento do dia.
+#
+# Gold, contratos por conta (o enunciado espera de 3 a 5 em média):
+# - conta fora da curva: mais contratos que Q3 + 1,5 x (Q3 - Q1), a cerca de Tukey, calculada
+#   sobre as contas do próprio dia (não depende de um número fixo nem de distribuição normal);
+# - média de contratos por conta fora da faixa de 3 a 5.
+# É alerta e não quarentena porque a regra é sobre a conta, não sobre o lançamento: retirar os
+# lançamentos de uma conta com muitos contratos deixaria errados o saldo dela e a reconciliação.
+CAMADAS_COM_ALERTA = ("gold",)
+
+
+def ler_regras(camada: str, alerta: bool = False) -> str:
     """Texto DQDL da camada, como está no pacote (é o que o Terraform envia ao Glue)."""
-    return resources.files("saldo_contrato").joinpath("rules", f"{camada}.dqdl").read_text(encoding="utf-8")
+    arquivo = f"{camada}_alerta.dqdl" if alerta else f"{camada}.dqdl"
+    return resources.files("saldo_contrato").joinpath("rules", arquivo).read_text(encoding="utf-8")
 
 
 def separar(texto: str) -> list[str]:

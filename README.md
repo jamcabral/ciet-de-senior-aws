@@ -77,6 +77,7 @@ infra/cost-guardrail/    Terraform aplicado uma vez na conta de gerenciamento, �
                        (o orçamento de cada conta aplica uma SCP que nega gasto novo ao atingir o limite)
 scripts/               ferramentas de apoio (não rodam no Glue): smoke.py, sql.py, validate_dag.py
 scripts/aws/           conferência manual em homologação: validate_hml.py, split_sample.py, sample_reference.json
+scripts/generate_synthetic_data.py   gera lançamentos fictícios em volume (320 agências, 80 milhões de contas)
 docker/                imagem local (Spark e Iceberg do Glue 6.1) e o Airflow local
 .github/workflows/     ci.yml (lint, testes, Terraform, DAG, segurança) e deploy.yml (branch hml -> homologação; branch main -> produção)
 docs/                  architecture.md, quarantine.md, runbook.md, architecture.drawio (três páginas) e img/

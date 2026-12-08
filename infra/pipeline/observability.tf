@@ -203,6 +203,10 @@ locals {
     silver = "silver.lancamento: regras do contrato de dados fin_contabilidade_saldo_contrato"
     gold   = "gold.saldo_contrato_diario: chave, completude e coerência do movimento do dia"
   }
+  # Regras de alerta: avaliadas junto com as da camada, avisam por e-mail e não bloqueiam o dia.
+  camadas_com_alerta = {
+    gold = "gold.saldo_contrato_diario: contratos por conta (contas fora da curva e média fora de 3 a 5). Só alerta"
+  }
 }
 
 resource "aws_glue_data_quality_ruleset" "camada" {
@@ -210,6 +214,14 @@ resource "aws_glue_data_quality_ruleset" "camada" {
   name        = "${local.prefixo}-${each.key}"
   description = each.value
   ruleset     = file("${path.module}/../../src/saldo_contrato/rules/${each.key}.dqdl")
+}
+
+# O nome (<conjunto da camada>-alerta) é o que o job de qualidade pede junto com o da camada.
+resource "aws_glue_data_quality_ruleset" "alerta" {
+  for_each    = local.camadas_com_alerta
+  name        = "${local.prefixo}-${each.key}-alerta"
+  description = each.value
+  ruleset     = file("${path.module}/../../src/saldo_contrato/rules/${each.key}_alerta.dqdl")
 }
 
 # Role que o Glue Data Quality assume para avaliar as tabelas: lê as regras, as três camadas e
@@ -225,7 +237,10 @@ data "aws_iam_policy_document" "qualidade" {
   statement {
     sid       = "LerAsRegras"
     actions   = ["glue:GetDataQualityRuleset"]
-    resources = [for regras in aws_glue_data_quality_ruleset.camada : regras.arn]
+    resources = concat(
+      [for regras in aws_glue_data_quality_ruleset.camada : regras.arn],
+      [for regras in aws_glue_data_quality_ruleset.alerta : regras.arn],
+    )
   }
   statement {
     sid       = "AcompanharEPublicarAAvaliacao"
@@ -294,7 +309,11 @@ resource "aws_cloudwatch_event_rule" "qualidade_reprovada" {
     source      = ["aws.glue-dataquality"]
     detail-type = ["Data Quality Evaluation Results Available"]
     detail = {
-      rulesetNames = [for regras in aws_glue_data_quality_ruleset.camada : regras.name]
+      # Os conjuntos de alerta entram aqui: é este aviso que faz deles um alerta.
+      rulesetNames = concat(
+        [for regras in aws_glue_data_quality_ruleset.camada : regras.name],
+        [for regras in aws_glue_data_quality_ruleset.alerta : regras.name],
+      )
       "$or" = [
         { rulesFailed = [{ numeric = [">", 0] }] },
         { state = ["FAILED"] },
