@@ -235,8 +235,8 @@ resource "aws_iam_role" "qualidade" {
 
 data "aws_iam_policy_document" "qualidade" {
   statement {
-    sid       = "LerAsRegras"
-    actions   = ["glue:GetDataQualityRuleset"]
+    sid     = "LerAsRegras"
+    actions = ["glue:GetDataQualityRuleset"]
     resources = concat(
       [for regras in aws_glue_data_quality_ruleset.camada : regras.arn],
       [for regras in aws_glue_data_quality_ruleset.alerta : regras.arn],
