@@ -119,19 +119,29 @@ def executar(argv: list[str] | None = None) -> None:
         # perdida ou multiplicada num join; não valida a convenção de sinal (essa é validada pelos
         # testes com valores conferidos à mão). Estouro de decimal(18,2) não chega aqui: com o
         # modo ANSI, a própria soma falha antes.
+        # Movimento, quantidade, saldo e número de linhas de cada tabela de saldo, numa passada só.
+        def resumo(df):
+            zero = F.lit(0)
+            return df.agg(
+                F.coalesce(F.sum("vl_movimento_dia"), zero),
+                F.coalesce(F.sum("qt_lancamentos"), zero),
+                F.coalesce(F.sum("vl_saldo_acumulado"), zero),
+                F.count(F.lit(1)),
+            ).first()
+
+        do_contrato, da_conta = resumo(saldo_contrato), resumo(saldo_conta)
         conferencias = {
-            "saldo_contrato": gold.totais(saldo_contrato, "vl_movimento_dia"),
-            "saldo_conta": gold.totais(saldo_conta, "vl_movimento_dia"),
+            "saldo_contrato": (do_contrato[0], do_contrato[1]),
+            "saldo_conta": (da_conta[0], da_conta[1]),
             "classificacao_cosif": gold.totais(cosif, "vl_liquido"),
             "reconciliacao_agencia": gold.totais(
                 agencia.withColumn("_dif", F.col("vl_total_creditos") - F.col("vl_total_debitos")), "_dif"
             ),
         }
         divergentes = {nome: total for nome, total in conferencias.items() if total != esperado}
-        saldo_hoje = gold.totais(saldo_contrato, "vl_saldo_acumulado")[0]
+        saldo_hoje, saldo_conta_hoje = do_contrato[2], da_conta[2]
         saldo_ontem = gold.totais(saldo_anterior, "vl_saldo_acumulado")[0]
-        saldo_conta_hoje = gold.totais(saldo_conta, "vl_saldo_acumulado")[0]
-        contratos, contas, agencias = saldo_contrato.count(), saldo_conta.count(), agencia.count()
+        contratos, contas, agencias = do_contrato[3], da_conta[3], agencia.count()
         contratos_distintos = saldo_contrato.select("id_contrato").distinct().count()
         log.info(
             "totais_de_controle",

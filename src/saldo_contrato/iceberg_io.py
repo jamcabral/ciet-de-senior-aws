@@ -21,6 +21,10 @@ def criar_tabela(spark: SparkSession, tabela: str, colunas_ddl: str, coluna_part
 
     A descrição da tabela e de cada coluna vem do dicionário de dados e fica no catálogo.
     """
+    # O caso de todo dia: a tabela já existe. Uma consulta ao catálogo custa menos que os dois
+    # comandos de criação, e cada job chama isto várias vezes antes de tocar em dado.
+    if spark.catalog.tableExists(tabela):
+        return
     namespace = tabela.rsplit(".", 1)[0]
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {namespace}")
     spark.sql(

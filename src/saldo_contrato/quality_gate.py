@@ -38,15 +38,19 @@ SUFIXO_ALERTA = "-alerta"  # o conjunto de regras de alerta se chama <conjunto d
 
 def avaliar_local(spark: SparkSession, camada: str, dia: date) -> tuple[Resultado, Resultado]:
     """Devolve (regras que bloqueiam, regras de alerta)."""
-    tabela = spark.table(nome_tabela(camada, dqdl.TABELA_AVALIADA[camada]))
-    do_dia = tabela.filter(f"{dqdl.COLUNA_DO_DIA[camada]} = DATE'{dia}'")
     alertas = []
     if camada in dqdl.CAMADAS_COM_ALERTA:
-        alertas = dqdl.avaliar(do_dia, dqdl.ler_regras(camada, alerta=True))
-    return dqdl.avaliar(do_dia, dqdl.ler_regras(camada)), alertas
+        alertas = dqdl.avaliar(_do_dia(spark, camada, dia, alerta=True), dqdl.ler_regras(camada, alerta=True))
+    return dqdl.avaliar(_do_dia(spark, camada, dia), dqdl.ler_regras(camada)), alertas
 
 
-def consulta_do_dia(camada: str, dia: date) -> str:
+def _do_dia(spark: SparkSession, camada: str, dia: date, alerta: bool = False):
+    """As linhas do dia na tabela avaliada: a principal da camada ou a das regras de alerta."""
+    tabela = dqdl.TABELA_DE_ALERTA[camada] if alerta else dqdl.TABELA_AVALIADA[camada]
+    return spark.table(nome_tabela(camada, tabela)).filter(f"{dqdl.COLUNA_DO_DIA[camada]} = DATE'{dia}'")
+
+
+def consulta_do_dia(camada: str, dia: date, alerta: bool = False) -> str:
     """Consulta de pré-processamento do Glue Data Quality: só as linhas do dia avaliado.
 
     O formato da referência à tabela, com database e tabela dentro de um único par de crases, é
@@ -54,7 +58,7 @@ def consulta_do_dia(camada: str, dia: date) -> str:
     for the Data Catalog", seção "Using preprocessing queries": "The table reference must be
     formatted as `databaseName.tableName` using backticks").
     """
-    tabela = f"{camada}.{dqdl.TABELA_AVALIADA[camada]}"
+    tabela = f"{camada}.{dqdl.TABELA_DE_ALERTA[camada] if alerta else dqdl.TABELA_AVALIADA[camada]}"
     return f"SELECT * FROM `{tabela}` WHERE {dqdl.COLUNA_DO_DIA[camada]} = DATE'{dia}'"
 
 
@@ -78,8 +82,12 @@ def avaliar_no_glue(
             DataSource={
                 "DataQualityGlueTable": {
                     "DatabaseName": camada,
-                    "TableName": dqdl.TABELA_AVALIADA[camada],
-                    "PreProcessingQuery": consulta_do_dia(camada, dia),
+                    "TableName": (
+                        dqdl.TABELA_DE_ALERTA[camada]
+                        if conjunto.endswith(SUFIXO_ALERTA)
+                        else dqdl.TABELA_AVALIADA[camada]
+                    ),
+                    "PreProcessingQuery": consulta_do_dia(camada, dia, conjunto.endswith(SUFIXO_ALERTA)),
                 }
             },
             Role=role,
@@ -156,21 +164,16 @@ def avaliar_no_job(
 
     Devolve (regras que bloqueiam, regras de alerta). As regras são os mesmos arquivos DQDL do
     pacote. ``contexto`` é o nome do conjunto da camada; o das regras de alerta leva o sufixo
-    ``-alerta``. As linhas do dia ficam em cache entre as duas avaliações.
+    ``-alerta`` e avalia a tabela das regras de alerta (dqdl.TABELA_DE_ALERTA).
     """
-    tabela = spark.table(nome_tabela(camada, dqdl.TABELA_AVALIADA[camada]))
-    do_dia = tabela.filter(f"{dqdl.COLUNA_DO_DIA[camada]} = DATE'{dia}'")
-    com_alerta = camada in dqdl.CAMADAS_COM_ALERTA
-    if com_alerta:
-        do_dia = do_dia.persist()
-    try:
-        resultado = transform(do_dia, dqdl.ler_regras(camada), contexto)
-        alertas = []
-        if com_alerta:
-            alertas = transform(do_dia, dqdl.ler_regras(camada, alerta=True), contexto + SUFIXO_ALERTA)
-    finally:
-        if com_alerta:
-            do_dia.unpersist()
+    resultado = transform(_do_dia(spark, camada, dia), dqdl.ler_regras(camada), contexto)
+    alertas = []
+    if camada in dqdl.CAMADAS_COM_ALERTA:
+        alertas = transform(
+            _do_dia(spark, camada, dia, alerta=True),
+            dqdl.ler_regras(camada, alerta=True),
+            contexto + SUFIXO_ALERTA,
+        )
     if not resultado:
         raise QualidadeReprovada(f"A avaliação da {camada} no job não trouxe nenhuma regra.")
     return resultado, alertas

@@ -12,7 +12,8 @@ addopts = "-q -p no:cacheprovider"
 [tool.ruff]
 line-length = 110
 target-version = "py313"
-extend-exclude = ["data-engineer-senior-aws", ".warehouse*", "infra"]
+# notebooks: o notebook de consumo tem SQL em linhas longas e comandos próprios do Glue (%...).
+extend-exclude = ["data-engineer-senior-aws", ".warehouse*", "infra", "notebooks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

@@ -49,7 +49,10 @@ _REGRA = re.compile(
 # - média de contratos por conta fora da faixa de 3 a 5.
 # É alerta e não quarentena porque a regra é sobre a conta, não sobre o lançamento: retirar os
 # lançamentos de uma conta com muitos contratos deixaria errados o saldo dela e a reconciliação.
+# As regras de alerta olham gold.saldo_conta_diario, que já tem uma linha por conta com a
+# quantidade de contratos (qt_contratos): não é preciso agrupar os contratos de novo.
 CAMADAS_COM_ALERTA = ("gold",)
+TABELA_DE_ALERTA = {"gold": "saldo_conta_diario"}
 
 
 def ler_regras(camada: str, alerta: bool = False) -> str:

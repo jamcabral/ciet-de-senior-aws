@@ -131,7 +131,7 @@ Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); q
 | Ids repetidos com conteúdo diferente | Mantém a primeira ocorrência |
 | `id_conta` vazio é dedutível do `id_contrato` | Não reparar: vai para a quarentena |
 | `tipo_contrato_associado` do COSIF só coincide com o tipo em ~17% das linhas | Indicador informativo, não regra |
-| Iceberg V3 e Athena | Na data da entrega, o Athena não lê V3; consumo por Spark ou Redshift |
+| Iceberg V3 e Athena | O motor atual do Athena não lê V3; o Athena com DuckDB lê, mas está em prévia e fora de São Paulo. Consumo por Spark ou Redshift |
 
 ## Limitações
 

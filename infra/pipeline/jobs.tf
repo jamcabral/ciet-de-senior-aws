@@ -50,6 +50,12 @@ locals {
     "--job-bookmark-option"          = "job-bookmark-disable" # a idempotência vem da sobrescrita do dia
   }
 
+  # Registro de eventos do Spark (interface do Spark no console do Glue), só quando ligado.
+  argumentos_de_eventos = var.registrar_eventos_spark ? {
+    "--enable-spark-ui"       = "true"
+    "--spark-event-logs-path" = "s3://${aws_s3_bucket.artefatos.bucket}/spark-logs/"
+  } : {}
+
   # Landing por dia. Em CSV, ano/mês/dia, com uma subpasta por agência dentro (o job lê todas).
   # Em Parquet, a pasta segue o padrão de partição ("dt_processamento=AAAA-MM-DD"), para o job
   # recuperar a coluna da partição do caminho.
@@ -103,7 +109,7 @@ resource "aws_glue_job" "job" {
     max_concurrent_runs = 1
   }
 
-  default_arguments = merge(local.argumentos_comuns, local.argumentos_do_job[each.key], {
+  default_arguments = merge(local.argumentos_comuns, local.argumentos_do_job[each.key], local.argumentos_de_eventos, {
     "--conf" = join(" --conf ", [
       local.conf_iceberg,
       "spark.sql.shuffle.partitions=${each.value.shuffle_partitions}",

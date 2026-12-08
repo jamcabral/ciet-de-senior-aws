@@ -154,8 +154,9 @@ resource "aws_lakeformation_resource" "warehouse" {
 }
 
 # Os jobs criam as tabelas: precisam da permissão de local de dados (sem ela, a escrita falha).
+# Só as roles que gravam: a de consumo (notebook) lê e não recebe esta permissão.
 resource "aws_lakeformation_permissions" "local_de_dados" {
-  for_each    = var.habilitar_lake_formation ? aws_iam_role.job : {}
+  for_each    = var.habilitar_lake_formation ? { for nome, role in aws_iam_role.job : nome => role if length(local.acessos[nome].escreve) > 0 } : {}
   principal   = each.value.arn
   permissions = ["DATA_LOCATION_ACCESS"]
   data_location {

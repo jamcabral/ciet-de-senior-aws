@@ -36,7 +36,7 @@ O detalhe das contas e da esteira está no diagrama da seção 10.
 | AWS Budgets, IAM (OIDC) | Alerta de gasto por conta; entrada do GitHub Actions sem chave de acesso | Terraform (`infra/bootstrap`), aplicado uma vez por conta |
 | AWS Budgets (ação), AWS Organizations (SCP) | Freio de gasto: ao atingir o limite do mês, o orçamento aplica na conta uma política que nega iniciar gasto novo. Atua com horas de atraso e não apaga o que já existe | Terraform (`infra/cost-guardrail`), aplicado uma vez na conta de gerenciamento |
 | Redshift | Consumo analítico | Só desenho |
-| Athena | — | **Não usado: não lê Iceberg V3** |
+| Athena | — | **Não usado:** o motor atual (versão 3, Trino) não lê Iceberg V3; o Athena com DuckDB, que lê, está em prévia e fora de São Paulo |
 
 O que foi executado de verdade: tudo em Docker local. **Nada foi implantado na AWS**: o Terraform passou em `validate` e em testes só de plano, com provedor simulado (sem credenciais não há `plan` numa conta), a DAG foi importada e conferida na imagem do Airflow 3.3.1 (a versão mais recente disponível no Amazon MWAA), e os workflows de CI/CD nunca rodaram.
 
@@ -202,7 +202,7 @@ Limitações: o marcador é convenção (nada obriga o consumidor a consultá-lo
 Na solução, todas as tabelas são criadas com `format-version = 3` (conferido no metadado de cada uma). O pipeline sobrescreve dias inteiros, então **não depende de recurso exclusivo do V3**; ele foi adotado porque o enunciado exige. Onde o V3 passa a importar: correções pontuais por `MERGE` ou `DELETE` (vetores de exclusão) e extração incremental do que mudou (linhagem de linha).
 
 Dificuldades encontradas:
-- **Athena não lê nem escreve V3**, segundo a documentação da AWS consultada em dezembro de 2026. Consumo por Spark ou Redshift.
+- **Athena e V3:** o motor atual do Athena (versão 3, baseado em Trino) não lê nem escreve V3 (Prescriptive Guidance, *Working with Iceberg tables by using Athena SQL queries*). Em 1º de dezembro de 2026 a AWS lançou em prévia o Athena com DuckDB, que consulta tabelas Iceberg V3 (deletion vectors, row lineage, `VARIANT`, valores padrão) com arquivos Parquet, como os nossos; o anúncio lista Norte da Virgínia, Ohio, Oregon, Irlanda e Tóquio, sem São Paulo. Enquanto for prévia e não estiver em `sa-east-1`, o consumo é por Spark ou Redshift; quando chegar, basta um workgroup com DuckDB, sem mudar as tabelas.
 - A demonstração usa imagem própria com as versões do Glue 6.1 (Spark 4.1.3, Python 3.14, Iceberg 1.11.0). A passagem do 6.0 para o 6.1 não exigiu mudança de código: a suíte e a demonstração deram os mesmos resultados.
 - **Modo ANSI do Spark 4:** vem ligado desde o Glue 6.0, e um `cast` de valor inválido derruba o job em vez de devolver nulo. Com o código do Glue 5.1, 4 dos 154 testes falharam na imagem nova, todos em data que não existe (30 de fevereiro, mês 13). A validação passou a usar `try_cast`, que devolve nulo e manda a linha para a quarentena; o modo ANSI continua ligado, então estouro em soma de valores ainda interrompe o job.
 

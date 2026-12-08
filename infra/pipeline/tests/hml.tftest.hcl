@@ -60,8 +60,8 @@ run "homologacao" {
   }
 
   assert {
-    condition     = alltrue([for j in aws_glue_job.job : j.number_of_workers == 2 && j.worker_type == "G.1X"])
-    error_message = "Em hml os jobs usam o dimensionamento da amostra."
+    condition     = alltrue([for j in aws_glue_job.job : j.number_of_workers == 4 && j.worker_type == "G.1X"])
+    error_message = "Em hml os jobs têm teto de 4 workers G.1X (teste de 32 milhões de linhas)."
   }
 
   # Só o job de qualidade pede avaliação ao Glue Data Quality e entrega a role de qualidade.

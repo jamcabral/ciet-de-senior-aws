@@ -8,6 +8,9 @@ locals {
     # Portão de qualidade: confere se o dia tem linhas na tabela da camada, pede a avaliação ao
     # Glue Data Quality e registra a etapa no controle. Não grava em nenhuma camada.
     qualidade = { landing = "", le = ["bronze", "silver", "gold"], escreve = ["controle"] }
+    # Consumo: a role da sessão do notebook Spark (notebooks/consumption.ipynb). Só lê; não é job
+    # do pipeline e não grava em nenhuma camada.
+    consumo = { landing = "", le = ["silver", "gold", "controle"], escreve = [] }
   }
   arn_catalogo = "arn:${local.particao}:glue:${var.regiao}:${local.conta}"
   # Limite de permissões criado pela base da conta (infra/bootstrap/permissions_boundary.tf). A role de deploy só
@@ -47,6 +50,15 @@ data "aws_iam_policy_document" "job" {
     resources = ["${aws_s3_bucket.artefatos.arn}/*"]
   }
 
+  dynamic "statement" {
+    for_each = var.registrar_eventos_spark ? [1] : []
+    content {
+      sid       = "GravarEventosDoSpark"
+      actions   = ["s3:PutObject", "s3:GetObject"]
+      resources = ["${aws_s3_bucket.artefatos.arn}/spark-logs/*"]
+    }
+  }
+
   statement {
     sid       = "ListarBuckets"
     actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
@@ -71,10 +83,13 @@ data "aws_iam_policy_document" "job" {
     }
   }
 
-  statement {
-    sid       = "EscreverCamadas"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
-    resources = [for c in each.value.escreve : "${aws_s3_bucket.dados.arn}/warehouse/${c}/*"]
+  dynamic "statement" {
+    for_each = length(each.value.escreve) > 0 ? [1] : []
+    content {
+      sid       = "EscreverCamadas"
+      actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
+      resources = [for c in each.value.escreve : "${aws_s3_bucket.dados.arn}/warehouse/${c}/*"]
+    }
   }
 
   statement {
@@ -87,14 +102,27 @@ data "aws_iam_policy_document" "job" {
     )
   }
 
-  statement {
-    sid     = "CatalogoEscrita"
-    actions = ["glue:CreateTable", "glue:UpdateTable"] # nenhum job apaga tabela
-    resources = concat(
-      ["${local.arn_catalogo}:catalog"],
-      [for c in each.value.escreve : "${local.arn_catalogo}:database/${c}"],
-      [for c in each.value.escreve : "${local.arn_catalogo}:table/${c}/*"],
-    )
+  dynamic "statement" {
+    for_each = length(each.value.escreve) > 0 ? [1] : []
+    content {
+      sid     = "CatalogoEscrita"
+      actions = ["glue:CreateTable", "glue:UpdateTable"] # nenhum job apaga tabela
+      resources = concat(
+        ["${local.arn_catalogo}:catalog"],
+        [for c in each.value.escreve : "${local.arn_catalogo}:database/${c}"],
+        [for c in each.value.escreve : "${local.arn_catalogo}:table/${c}/*"],
+      )
+    }
+  }
+
+  # A sessão interativa do notebook grava o log dela nos grupos /aws-glue/sessions.
+  dynamic "statement" {
+    for_each = each.key == "consumo" ? [1] : []
+    content {
+      sid       = "LogsDaSessaoDoNotebook"
+      actions   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+      resources = ["arn:${local.particao}:logs:${var.regiao}:${local.conta}:log-group:/aws-glue/sessions/*"]
+    }
   }
 
   statement {

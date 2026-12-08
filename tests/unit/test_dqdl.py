@@ -75,10 +75,6 @@ def test_a_view_temporaria_nao_fica_na_sessao(spark):
     assert not spark.catalog.tableExists("primary")
 
 
-def _contratos(por_conta: dict[str, int]):
-    return [(conta, f"{conta}-{i}") for conta, quantos in por_conta.items() for i in range(quantos)]
-
-
 @pytest.mark.parametrize(
     "por_conta, fora_da_curva, media_na_faixa",
     [
@@ -89,7 +85,8 @@ def _contratos(por_conta: dict[str, int]):
 )
 def test_alerta_de_contratos_por_conta(spark, por_conta, fora_da_curva, media_na_faixa):
     """Cerca de Tukey (Q3 + 1,5 x intervalo interquartil) e média entre 3 e 5."""
-    df = spark.createDataFrame(_contratos(por_conta), "id_conta STRING, id_contrato STRING")
+    # Uma linha por conta, como em gold.saldo_conta_diario.
+    df = spark.createDataFrame(list(por_conta.items()), "id_conta STRING, qt_contratos BIGINT")
     resultado = dqdl.avaliar(df, dqdl.ler_regras("gold", alerta=True))
     assert [aprovada for _, aprovada, _ in resultado] == [fora_da_curva, media_na_faixa]
 

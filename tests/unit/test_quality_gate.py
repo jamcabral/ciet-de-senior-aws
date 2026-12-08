@@ -122,6 +122,14 @@ def test_alerta_reprovado_vem_separado_e_nao_bloqueia():
         ["saldo-contrato-hml-gold"],
         ["saldo-contrato-hml-gold-alerta"],
     ]
+    # As regras de alerta olham a tabela de saldo por conta, só no dia.
+    assert glue.pedidos[1]["DataSource"]["DataQualityGlueTable"] == {
+        "DatabaseName": "gold",
+        "TableName": "saldo_conta_diario",
+        "PreProcessingQuery": (
+            "SELECT * FROM `gold.saldo_conta_diario` WHERE dt_referencia = DATE'2026-08-20'"
+        ),
+    }
     assert alertas == [("Rule_1", False, "3 violações")]
     quality_gate.exigir_aprovacao("gold", resultado)
 

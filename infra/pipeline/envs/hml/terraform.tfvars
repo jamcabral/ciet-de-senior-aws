@@ -15,8 +15,20 @@ classe_de_execucao = "FLEX"
 # custo e tempo com o modo catalogo antes de levar a produção).
 motor_qualidade = "transform"
 
-# Dimensionamento: o padrão de variables.tf (amostra do desafio, 2 workers G.1X por job).
-# Para um teste de carga, repetir aqui o bloco "jobs" de envs/prd/terraform.tfvars.
+# Dimensionamento para o teste de 32 milhões de linhas por dia (32 arquivos, ~5 GB de CSV).
+# number_of_workers é o teto do auto scaling. Partições de shuffle: o AQE só junta, nunca cria;
+# com 8 (o padrão da amostra), a silver teria mais de 1 GB por partição. Timeouts iguais aos do
+# padrão. Para a amostra do desafio (66 mil linhas por dia) isto sobra, e o auto scaling não sobe.
+jobs = {
+  bronze    = { worker_type = "G.1X", number_of_workers = 4, timeout_minutos = 25, max_retries = 1, shuffle_partitions = 32 }
+  silver    = { worker_type = "G.1X", number_of_workers = 4, timeout_minutos = 40, max_retries = 1, shuffle_partitions = 96 }
+  gold      = { worker_type = "G.1X", number_of_workers = 4, timeout_minutos = 25, max_retries = 1, shuffle_partitions = 32 }
+  qualidade = { worker_type = "G.1X", number_of_workers = 4, timeout_minutos = 12, max_retries = 0, shuffle_partitions = 32 }
+}
+
+# Mede cada etapa dos jobs (interface do Spark no console do Glue). Os registros ficam em
+# spark-logs/ no bucket de artefatos.
+registrar_eventos_spark = true
 
 # Avaliação do Glue Data Quality sobre a amostra (66 mil linhas por dia): o mínimo de workers
 # basta. O padrão do serviço (5) pagaria mais que o dobro.

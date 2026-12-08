@@ -84,6 +84,12 @@ variable "workers_avaliacao" {
   }
 }
 
+variable "registrar_eventos_spark" {
+  description = "Grava o registro de eventos do Spark de cada execução no bucket de artefatos (spark-logs/), para abrir a interface do Spark no console do Glue e medir cada etapa: tempo, tarefas e volume embaralhado. Para investigar desempenho; em produção, ligar só enquanto se mede."
+  type        = bool
+  default     = false
+}
+
 variable "motor_qualidade" {
   description = "Como o portão chama o Glue Data Quality. transform: o transform EvaluateDataQuality roda dentro do job de qualidade, sobre o dia já lido (o modo que a AWS indica para pipelines; sem segundo cluster). catalogo: o job pede ao serviço uma avaliação da tabela do Data Catalog e espera (o serviço sobe um cluster próprio)."
   type        = string
