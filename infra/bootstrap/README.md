@@ -12,7 +12,7 @@ Prepara uma conta AWS para receber o pipeline pela esteira do GitHub. É aplicad
 |---|---|
 | Bucket `saldo-contrato-<ambiente>-tfstate-<conta>` | Estado do Terraform do ambiente, na própria conta: versionado, criptografado, só por TLS, sem acesso público |
 | Provedor OIDC do GitHub | O GitHub Actions entra na conta sem chave de acesso |
-| Role `saldo-contrato-<ambiente>-deploy` | Assumida pela esteira. Só aceita este repositório, o ambiente do GitHub de mesmo nome e a branch `main`. Mexe em recursos com o prefixo `saldo-contrato-<ambiente>`, nos quatro databases do catálogo (`bronze`, `silver`, `gold`, `controle`, que não levam prefixo: um ambiente por conta) e nos conjuntos de regras do Glue Data Quality da conta. As ações de chave KMS valem para qualquer chave da conta (ver abaixo). Não pode assumir as roles que cria |
+| Role `saldo-contrato-<ambiente>-deploy` | Assumida pela esteira. Só aceita este repositório, o ambiente do GitHub de mesmo nome e a branch do ambiente (`hml` em homologação, `main` em produção). Mexe em recursos com o prefixo `saldo-contrato-<ambiente>`, nos quatro databases do catálogo (`bronze`, `silver`, `gold`, `controle`, que não levam prefixo: um ambiente por conta) e nos conjuntos de regras do Glue Data Quality da conta. As ações de chave KMS valem para qualquer chave da conta (ver abaixo). Não pode assumir as roles que cria |
 | Política `saldo-contrato-<ambiente>-limite` | Limite de permissões (*permissions boundary*) das roles do pipeline: só os dois buckets do pipeline, ler, criar e atualizar tabela, enviar linhagem, logs do Glue, a chave e métricas, rodar os jobs e a avaliação de qualidade, pedir dado ao Lake Formation; de IAM, só entregar a role de qualidade ao Glue. A role de deploy só consegue criar ou alterar uma role se ela levar esse limite, e não pode retirá-lo nem alterá-lo. Sem isso, a esteira poderia criar uma role com permissão total e assumi-la |
 | Configuração do Lake Formation da conta | A role de deploy vira administradora do Lake Formation (só um administrador cria etiquetas, concede permissões e inclui perfis no modo híbrido), e databases e tabelas novos continuam acessíveis por IAM, que é como os jobs trabalham. Única por conta: se a conta já tiver administradores, informe-os em `administradores_lake_formation` para não removê-los |
 | Orçamento `saldo-contrato-<ambiente>-mensal` | E-mail com 80% do limite gasto e quando a previsão do mês passa do limite. Avisa; não bloqueia |
@@ -44,6 +44,7 @@ TF="docker run --rm -it -v $PWD:/w -w /w -v $HOME/.aws:/root/.aws:ro -e AWS_PROF
 $TF init
 $TF plan -out base.tfplan \
   -var ambiente=hml \
+  -var branch_de_deploy=hml \
   -var conta_id=<12 dígitos da conta de hml> \
   -var repositorio_github=<dono>/<repositório> \
   -var orcamento_mensal_usd=10 \
@@ -52,6 +53,8 @@ $TF apply base.tfplan
 ```
 
 O Terraform recusa aplicar se o perfil não for o da conta informada em `conta_id`.
+
+`branch_de_deploy` é a branch que implanta no ambiente: `hml` na conta de homologação e `main` (o padrão) na de produção.
 
 Se a conta já tiver o provedor OIDC do GitHub (só pode haver um por conta), acrescente `-var criar_provedor_oidc=false`.
 
@@ -92,16 +95,13 @@ Criar os ambientes `hml` e `prd`. Em cada um, as variáveis:
 | `TF_STATE_BUCKET` | saída `bucket_do_estado` da conta do ambiente |
 | `EMAIL_ALERTA` | e-mail que recebe os alertas do pipeline. Obrigatório em `prd`; em `hml`, vazio só gera um aviso |
 
-No ambiente `prd`:
+Se o plano do GitHub oferecer **Deployment branches and tags** nos ambientes, restrinja `hml` à branch `hml` e `prd` à branch `main`. A role de cada conta já recusa qualquer outra branch; a regra no GitHub só faz a recusa acontecer antes.
 
-- **Required reviewers:** pelo menos uma pessoa. Sem isso, o deploy em produção roda sem aprovação.
-- **Deployment branches and tags:** só `main`.
-
-No ambiente `hml`: **Deployment branches and tags:** só `main`. Sem revisores (o deploy em hml é automático).
+Crie a branch `hml` a partir da `main` (`git push origin main:hml`). O merge em cada branch é o ato de promover: proteja as duas (pull request obrigatório, revisão e CI verde) e limite quem pode fazer merge nelas. Em repositório privado, a proteção de branch depende do plano do GitHub.
 
 ### 5. Ligar a esteira
 
-A esteira vem desativada: o job de homologação só roda se a variável de repositório `DEPLOY_ATIVO` valer `true` (Settings → Secrets and variables → Actions → Variables). Crie a variável depois de configurar os dois ambientes. Para desligar de novo, apague a variável ou troque o valor.
+A esteira vem desativada: os jobs de deploy só rodam se a variável de repositório `DEPLOY_ATIVO` valer `true` (Settings → Secrets and variables → Actions → Variables). Crie a variável depois de configurar os dois ambientes. Para desligar de novo, apague a variável ou troque o valor.
 
 ### 6. Enviar a amostra para o landing de hml (uma vez)
 

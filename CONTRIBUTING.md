@@ -27,15 +27,18 @@ Regras do código:
 ## 2. Pull request
 
 - Uma mudança por pull request, a partir de uma branch própria.
-- O CI roda lint, testes, Terraform (formatação, validação e testes de plano), a DAG e a análise de segurança (segredos e configuração insegura). Sem CI verde e sem revisão de outra pessoa, não entra na `main`.
+- O CI roda lint, testes, Terraform (formatação, validação e testes de plano), a DAG e a análise de segurança (segredos e configuração insegura). Sem CI verde e sem revisão de outra pessoa, não entra na `hml` nem na `main`.
+- Toda mudança entra primeiro na branch `hml`. A `main` só recebe o que já está em `hml`.
 
 ## 3. Homologação
 
-O merge na `main` implanta em homologação e valida: os três dias da amostra nos jobs Glue, com o portão de qualidade de cada camada, os números de referência e a linhagem. Um commit de cada vez. Se a validação reprova, nada segue para produção.
+O merge na branch `hml` implanta em homologação e valida: os três dias da amostra nos jobs Glue, com o portão de qualidade de cada camada, os números de referência e a linhagem. Um commit de cada vez. Se a validação reprova, a esteira de produção recusa esse conteúdo.
+
+Só o que mudou é enviado: o Terraform altera apenas a diferença, e a validação só se repete quando muda algo que ela exercita (Terraform do pipeline, jobs, pacote Python, script de validação ou referência).
 
 ## 4. Produção
 
-Duas aprovações de quem é responsável pelo ambiente: uma para gerar o plano de produção do commit validado, outra depois de ler o plano. O que é aplicado é exatamente o plano mostrado.
+O merge de `hml` na `main`, feito por quem é responsável pelo ambiente, implanta em produção. Antes de tocar a conta, a esteira confere que o conteúdo da `main` é idêntico ao da `hml` e que a validação de homologação desse commit foi aprovada. O plano fica no log da execução e é exatamente o que é aplicado.
 
 ## Segurança
 

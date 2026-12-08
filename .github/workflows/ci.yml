@@ -1,10 +1,10 @@
 name: CI
 
-# Roda em todo pull request e em todo push na main. Nada aqui toca a AWS.
+# Roda em todo pull request e, chamado pela esteira (deploy.yml), em todo push nas branches hml e
+# main, antes de qualquer deploy. Nada aqui toca a AWS.
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read

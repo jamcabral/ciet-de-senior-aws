@@ -76,7 +76,7 @@ infra/bootstrap/       Terraform aplicado uma vez por conta, à mão: estado, OI
 scripts/               ferramentas de apoio (não rodam no Glue): smoke.py, sql.py, validate_dag.py
 scripts/aws/           apoio da esteira: validate_hml.py, split_sample.py, sample_reference.json
 docker/                imagem local (Spark e Iceberg do Glue 6.1) e o Airflow local
-.github/workflows/     ci.yml (lint, testes, Terraform, DAG, segurança) e deploy.yml (hml -> validação -> aprovações -> prd)
+.github/workflows/     ci.yml (lint, testes, Terraform, DAG, segurança) e deploy.yml (branch hml -> homologação e validação; branch main -> produção)
 docs/                  architecture.md, quarantine.md, runbook.md, architecture.drawio (três páginas) e img/
 CONTRIBUTING.md        como uma mudança vai do computador de quem desenvolve até produção
 ```
@@ -109,7 +109,7 @@ Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); q
 - **Governança:** Lake Formation em modo híbrido: os jobs seguem com acesso por IAM (uma role por job, só com as camadas que usa) e quem consome o dado entra por etiquetas (camada, domínio, classificação), com as colunas que identificam o cliente restritas. Descrição de cada tabela e coluna no catálogo.
 - **Segurança:** criptografia com chave própria, só TLS, OIDC sem chave de acesso, limite de permissões nas roles que a esteira cria, análise estática e busca de segredos no CI. Macie, trilha de auditoria do CloudTrail e GuardDuty estão no Terraform, desligados por variável por causa do custo.
 - **Orquestração:** uma DAG do Airflow, pensada para o MWAA, que aqui roda num Airflow local em Docker; e, implantada pelo Terraform, uma máquina de estados do Step Functions com a mesma sequência de seis passos, disparada à mão. Sem agendamento em nenhuma das duas.
-- **Homologação e produção:** uma conta AWS para cada, o mesmo Terraform com valores por ambiente, e uma esteira que só promove para produção o commit que passou em homologação (três dias da amostra nos jobs Glue, com os portões do Glue Data Quality, números de referência e linhagem conferida) e foi aprovado por uma pessoa, antes e depois de ver o plano de produção. Detalhes em `docs/architecture.md`.
+- **Homologação e produção:** uma conta AWS para cada, o mesmo Terraform com valores por ambiente, e uma esteira com uma branch por ambiente: o merge na branch `hml` implanta em homologação e valida (três dias da amostra nos jobs Glue, com os portões do Glue Data Quality, números de referência e linhagem conferida); o merge na `main` implanta em produção, e só passa se o conteúdo for idêntico ao que homologação validou. Detalhes em `docs/architecture.md`.
 
 ## Inconsistências do enunciado e premissas adotadas
 

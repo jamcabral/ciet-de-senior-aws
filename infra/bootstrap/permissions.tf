@@ -109,7 +109,7 @@ data "aws_iam_policy_document" "deploy_infra" {
   # diretamente o que está dentro dele. É barreira contra acidente, não contra ataque: quem
   # administra um bucket pelo Terraform pode mudar a política e o ciclo de vida dele, apagar um
   # database do catálogo, e a esteira implanta o código dos jobs que leem o dado. O controle
-  # contra isso é a aprovação humana antes do apply em produção, com o plano à vista.
+  # contra isso é quem faz o merge na main e a conferência da esteira contra homologação.
   dynamic "statement" {
     for_each = var.ambiente == "prd" ? [1] : []
     content {

@@ -23,7 +23,8 @@ run "role_de_homologacao" {
   command = plan
 
   variables {
-    ambiente = "hml"
+    ambiente         = "hml"
+    branch_de_deploy = "hml"
   }
 
   assert {
@@ -41,12 +42,12 @@ run "role_de_homologacao" {
     error_message = "Limite do orçamento."
   }
 
-  # Quem pode assumir a role: este repositório, o ambiente hml do GitHub e a branch main.
+  # Quem pode assumir a role: este repositório, o ambiente hml do GitHub e a branch hml.
   assert {
     condition = jsondecode(data.aws_iam_policy_document.confianca_github.json).Statement[0].Condition.StringEquals == {
       "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
       "token.actions.githubusercontent.com:sub" = "repo:dono/repositorio:environment:hml"
-      "token.actions.githubusercontent.com:ref" = "refs/heads/main"
+      "token.actions.githubusercontent.com:ref" = "refs/heads/hml"
     }
     error_message = "A confiança da role de deploy deve prender repositório, ambiente e branch."
   }

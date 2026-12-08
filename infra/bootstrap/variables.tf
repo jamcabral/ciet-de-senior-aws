@@ -57,7 +57,7 @@ variable "regiao" {
 }
 
 variable "branch_de_deploy" {
-  description = "Única branch do repositório que pode assumir a role de deploy."
+  description = "Única branch do repositório que pode assumir a role de deploy: hml na conta de homologação, main na de produção."
   type        = string
   default     = "main"
 }

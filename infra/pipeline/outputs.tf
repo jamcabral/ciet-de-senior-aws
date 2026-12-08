@@ -3,6 +3,11 @@ output "bucket_dados" {
   value       = aws_s3_bucket.dados.bucket
 }
 
+output "bucket_artefatos" {
+  description = "Bucket com os scripts dos jobs, o pacote Python e o registro do conteúdo validado pela esteira."
+  value       = aws_s3_bucket.artefatos.bucket
+}
+
 output "warehouse" {
   description = "Local das tabelas Iceberg."
   value       = local.warehouse

@@ -13,8 +13,9 @@ locals {
 }
 
 # Quem pode assumir a role: só este repositório, só no ambiente do GitHub com o nome deste
-# ambiente e só a partir da branch de deploy. A role de hml não serve para prd, e vice-versa,
-# porque cada uma existe em uma conta e confia em um ambiente diferente.
+# ambiente e só a partir da branch de deploy (hml em homologação, main em produção). A role de
+# hml não serve para prd, e vice-versa, porque cada uma existe em uma conta e confia em um
+# ambiente e em uma branch diferentes.
 data "aws_iam_policy_document" "confianca_github" {
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]
