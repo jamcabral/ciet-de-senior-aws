@@ -19,8 +19,8 @@ Prepara uma conta AWS para receber o pipeline pela esteira do GitHub. É aplicad
 
 Diferenças entre os ambientes na role de deploy:
 
-- **hml:** pode rodar os jobs (inclusive o de qualidade, que é quem pede a avaliação ao Glue Data Quality), consultar a linhagem das tabelas e apagar as tabelas de uma conferência anterior. A esteira não usa essas permissões (ela só implanta); elas existem para rodar a conferência manual com a role de deploy.
-- **prd:** não roda job, não apaga tabela e tem negado o acesso direto ao conteúdo do bucket de dados.
+- **hml e prd:** a role não roda job nem apaga tabela. A esteira só implanta.
+- **prd:** tem, além disso, negado o acesso direto ao conteúdo do bucket de dados.
 
 Limites conhecidos destas permissões:
 

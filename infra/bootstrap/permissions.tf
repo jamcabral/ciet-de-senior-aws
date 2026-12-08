@@ -82,28 +82,8 @@ data "aws_iam_policy_document" "deploy_infra" {
     ]
   }
 
-  # Só em homologação: rodar os jobs (inclusive o de qualidade, que é quem pede a avaliação ao
-  # Glue Data Quality) e limpar as tabelas da conferência anterior (scripts/aws/validate_hml.py,
-  # rodado à mão; a esteira só implanta e não usa estas permissões). Em produção quem roda os jobs é a máquina de estados ou o Airflow.
-  dynamic "statement" {
-    for_each = var.ambiente == "hml" ? [1] : []
-    content {
-      sid = "ValidacaoEmHomologacao"
-      actions = [
-        "glue:StartJobRun", "glue:GetJobRun", "glue:GetJobRuns", "glue:BatchStopJobRun",
-        "glue:DeleteTable",
-        "glue:GetLineageNode", # a validação confere se a linhagem das tabelas chegou ao catálogo
-      ]
-      resources = concat(
-        [
-          "${local.arn}:glue:${local.regiao_conta}:job/${local.prefixo}-*",
-          "${local.arn}:glue:${local.regiao_conta}:catalog",
-        ],
-        [for c in local.camadas : "${local.arn}:glue:${local.regiao_conta}:database/${c}"],
-        [for c in local.camadas : "${local.arn}:glue:${local.regiao_conta}:table/${c}/*"],
-      )
-    }
-  }
+  # A role de deploy não roda job nem apaga tabela, em nenhum ambiente: a esteira só implanta.
+  # Quem roda os jobs é a máquina de estados, o Airflow ou uma pessoa com o próprio acesso.
 
   # Em produção, a role de deploy administra o bucket de dados mas não lê, grava nem apaga
   # diretamente o que está dentro dele. É barreira contra acidente, não contra ataque: quem

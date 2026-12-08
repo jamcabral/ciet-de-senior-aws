@@ -53,8 +53,12 @@ run "role_de_homologacao" {
   }
 
   assert {
-    condition     = contains([for s in jsondecode(data.aws_iam_policy_document.deploy_infra.json).Statement : s.Sid], "ValidacaoEmHomologacao")
-    error_message = "Em hml a role de deploy roda os jobs da validação."
+    condition = alltrue([
+      for s in jsondecode(data.aws_iam_policy_document.deploy_infra.json).Statement : alltrue([
+        for acao in flatten([s.Action]) : !contains(["glue:StartJobRun", "glue:DeleteTable"], acao)
+      ])
+    ])
+    error_message = "A role de deploy de hml não roda jobs nem apaga tabelas: a esteira só implanta."
   }
 
   assert {
@@ -77,7 +81,11 @@ run "role_de_producao" {
 
   # Em produção a esteira não roda job, não apaga tabela e não toca no dado.
   assert {
-    condition     = !contains([for s in jsondecode(data.aws_iam_policy_document.deploy_infra.json).Statement : s.Sid], "ValidacaoEmHomologacao")
+    condition = alltrue([
+      for s in jsondecode(data.aws_iam_policy_document.deploy_infra.json).Statement : alltrue([
+        for acao in flatten([s.Action]) : !contains(["glue:StartJobRun", "glue:DeleteTable"], acao)
+      ])
+    ])
     error_message = "A role de deploy de prd não pode rodar jobs nem apagar tabelas."
   }
 
@@ -272,7 +280,7 @@ run "tamanho_das_politicas_cabe_no_iam" {
   command = plan
 
   variables {
-    ambiente = "hml" # o ambiente com mais permissões (validação)
+    ambiente = "hml"
   }
 
   assert {
