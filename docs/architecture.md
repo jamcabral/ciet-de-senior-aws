@@ -33,7 +33,8 @@ O detalhe das contas e da esteira está no diagrama da seção 10.
 | AWS Step Functions | A mesma sequência, implantada na conta, disparada à mão, sem agendamento | Terraform (`orchestration.tf` e `orchestration.asl.json`); fluxo testado localmente com o Glue simulado. Nunca executado |
 | CloudWatch, EventBridge, SNS | Logs, métricas, alarmes, painel e alertas | Terraform (`observability.tf`, `monitoring.tf`) |
 | Macie, CloudTrail (eventos de dados), GuardDuty | Descoberta de dado sensível, trilha de auditoria de quem leu ou alterou cada objeto, detecção de uso indevido do dado | Terraform (`security.tf`), **desligados por variável** por causa do custo |
-| AWS Budgets, IAM (OIDC) | Alerta de gasto por conta; entrada do GitHub Actions sem chave de acesso | Terraform (`infra/bootstrap`), aplicado uma vez por conta. Nunca aplicado |
+| AWS Budgets, IAM (OIDC) | Alerta de gasto por conta; entrada do GitHub Actions sem chave de acesso | Terraform (`infra/bootstrap`), aplicado uma vez por conta |
+| AWS Budgets (ação), AWS Organizations (SCP) | Freio de gasto: ao atingir o limite do mês, o orçamento aplica na conta uma política que nega iniciar gasto novo. Atua com horas de atraso e não apaga o que já existe | Terraform (`infra/cost-guardrail`), aplicado uma vez na conta de gerenciamento |
 | Redshift | Consumo analítico | Só desenho |
 | Athena | — | **Não usado: não lê Iceberg V3** |
 

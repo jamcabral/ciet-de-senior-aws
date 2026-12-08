@@ -88,6 +88,7 @@ IMAGEM_AIRFLOW := apache/airflow:3.3.1-python3.12
 TERRAFORM := docker run --rm -v "$(CURDIR)":/workspace -w /workspace/infra/pipeline hashicorp/terraform:1.11
 
 TERRAFORM_BASE := docker run --rm -v "$(CURDIR)":/workspace -w /workspace/infra/bootstrap hashicorp/terraform:1.11
+TERRAFORM_FREIO := docker run --rm -v "$(CURDIR)":/workspace -w /workspace/infra/cost-guardrail hashicorp/terraform:1.11
 
 tf-fmt: ## Formata o Terraform
 	$(TERRAFORM) fmt -recursive ..
@@ -97,6 +98,8 @@ tf-validate: ## Valida o Terraform sem credenciais nem acesso à conta
 	$(TERRAFORM) validate
 	$(TERRAFORM_BASE) init -backend=false -input=false
 	$(TERRAFORM_BASE) validate
+	$(TERRAFORM_FREIO) init -backend=false -input=false
+	$(TERRAFORM_FREIO) validate
 
 tf-test: ## Testes do Terraform (só plano, sem conta AWS): diferenças entre hml e prd, permissões da role de deploy
 	$(TERRAFORM) init -backend=false -input=false
@@ -107,6 +110,8 @@ tf-test: ## Testes do Terraform (só plano, sem conta AWS): diferenças entre hm
 	$(TERRAFORM) test -filter=tests/governance.tftest.hcl -var-file=envs/hml/terraform.tfvars
 	$(TERRAFORM_BASE) init -backend=false -input=false
 	$(TERRAFORM_BASE) test
+	$(TERRAFORM_FREIO) init -backend=false -input=false
+	$(TERRAFORM_FREIO) test
 
 dag-test: ## Valida a DAG na imagem oficial do Airflow (sem ambiente MWAA)
 	docker run --rm -v "$(CURDIR)":/repo -w /repo -e AIRFLOW__CORE__LOAD_EXAMPLES=False -e SALDO_AMBIENTE_AWS=dev -e SALDO_AGENDAMENTO="0 22 * * *" \

@@ -152,6 +152,79 @@ Depois, remover a conclusão do dia no controle (ou simplesmente reprocessar o d
 
 Na AWS, com a manutenção automática das tabelas ligada, os snapshots são guardados por 7 dias (`snapshots_retencao_dias`): é essa a janela para voltar a uma versão anterior ou consultá-la. Depois disso, a correção é reprocessar o dia a partir da bronze.
 
+## Apagar o ambiente e parar de gastar
+
+O que gera custo neste projeto: execuções de job do Glue e avaliações do Glue Data Quality (só enquanto rodam), o que está guardado no S3, a chave KMS e os logs. Não há nada ligado 24 horas.
+
+Em todos os comandos abaixo o Terraform roda em Docker. Defina o atalho uma vez por terminal, com o perfil da conta:
+
+```bash
+TF="docker run --rm -it -v $PWD:/w -w /w -v $HOME/.aws:/root/.aws:ro -e AWS_PROFILE=<perfil da conta> hashicorp/terraform:1.11"
+```
+
+`terraform plan` mostra o que mudaria, sem mudar nada; `terraform apply` cria ou altera; `terraform destroy` apaga o que o módulo criou.
+
+### Parar o gasto sem apagar nada
+
+1. Desligar a esteira: apagar a variável de repositório `DEPLOY_ATIVO` no GitHub.
+2. No console do Glue (ETL jobs > Job run monitoring), parar qualquer execução em andamento.
+
+### Apagar o pipeline de um ambiente (`infra/pipeline`)
+
+Primeiro esvazie, no console do S3 (selecionar o bucket > Empty), os buckets `saldo-contrato-<ambiente>-dados-<conta>` e `saldo-contrato-<ambiente>-artefatos-<conta>`. Eles são versionados e o Terraform não apaga bucket com conteúdo; o botão do console remove todas as versões.
+
+```bash
+cd infra/pipeline
+$TF init \
+  -backend-config="bucket=saldo-contrato-<ambiente>-tfstate-<conta>" \
+  -backend-config="key=saldo-contrato/<ambiente>/terraform.tfstate" \
+  -backend-config="region=sa-east-1" \
+  -backend-config="use_lockfile=true"
+$TF plan -destroy -var-file=envs/<ambiente>/terraform.tfvars
+$TF destroy -var-file=envs/<ambiente>/terraform.tfvars
+```
+
+A chave KMS fica 30 dias em exclusão pendente antes de sumir; nesse período não é cobrada. O que foi criptografado com ela deixa de poder ser lido.
+
+### Apagar a base de uma conta (`infra/bootstrap`)
+
+Só depois do pipeline: o estado do pipeline mora no bucket do estado. Esse bucket tem uma trava contra destruição, por isso ele sai do controle do Terraform antes e é apagado à mão no fim.
+
+```bash
+cd infra/bootstrap
+cp backend.tf.example backend.tf
+$TF init \
+  -backend-config="bucket=saldo-contrato-<ambiente>-tfstate-<conta>" \
+  -backend-config="key=base/<ambiente>/terraform.tfstate" \
+  -backend-config="region=sa-east-1" \
+  -backend-config="use_lockfile=true"
+
+# trazer o estado para a máquina
+rm backend.tf
+$TF init -migrate-state -force-copy
+
+# tirar o bucket do estado do controle do Terraform
+$TF state rm aws_s3_bucket.estado aws_s3_bucket_versioning.estado \
+  aws_s3_bucket_server_side_encryption_configuration.estado \
+  aws_s3_bucket_public_access_block.estado aws_s3_bucket_policy.estado \
+  aws_s3_bucket_lifecycle_configuration.estado
+
+# apagar o resto: role de deploy, políticas, provedor OIDC, configuração do Lake Formation, orçamento
+$TF destroy -var ambiente=<ambiente> -var branch_de_deploy=<hml ou main> \
+  -var conta_id=<conta> -var repositorio_github=<dono>/<repositório> \
+  -var orcamento_mensal_usd=<valor> -var email_orcamento=<e-mail>
+```
+
+Por último, no console do S3, esvaziar e apagar o bucket `saldo-contrato-<ambiente>-tfstate-<conta>`. Este roteiro não foi executado: leia o plano que o `destroy` mostra antes de confirmar.
+
+### Apagar o freio de gasto (`infra/cost-guardrail`)
+
+`$TF destroy` na pasta, com as mesmas variáveis da aplicação e o perfil da conta de gerenciamento. Se a política estiver anexada a uma conta, retire-a antes (ver o guia da pasta).
+
+### Pelo console: encerrar tudo de uma vez
+
+Fechar a conta do ambiente encerra tudo o que há nela, sem apagar recurso por recurso: na conta de gerenciamento, AWS Organizations > AWS accounts > selecionar a conta > Close. A conta fica 90 dias suspensa, período em que pode ser reaberta, e depois é encerrada. As outras contas da organização não são afetadas.
+
 ## Demonstração do bloqueio (circuit breaker)
 
 ```

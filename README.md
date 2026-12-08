@@ -73,6 +73,8 @@ infra/pipeline/        Terraform do pipeline, aplicado pela esteira: storage, IA
                        orchestration, governance, security, monitoring; valores em envs/hml e envs/prd
 infra/bootstrap/       Terraform aplicado uma vez por conta, à mão: estado, OIDC do GitHub, role de deploy
                        e seu limite de permissões, administração do Lake Formation, orçamento
+infra/cost-guardrail/    Terraform aplicado uma vez na conta de gerenciamento, à mão: freio de gasto
+                       (o orçamento de cada conta aplica uma SCP que nega gasto novo ao atingir o limite)
 scripts/               ferramentas de apoio (não rodam no Glue): smoke.py, sql.py, validate_dag.py
 scripts/aws/           apoio da esteira: validate_hml.py, split_sample.py, sample_reference.json
 docker/                imagem local (Spark e Iceberg do Glue 6.1) e o Airflow local

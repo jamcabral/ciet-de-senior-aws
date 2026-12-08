@@ -142,3 +142,7 @@ Se o Lake Formation atrapalhar o primeiro deploy, `habilitar_lake_formation = fa
 - Lake Formation Developer Guide, *Hybrid access mode* e *Hybrid access mode considerations and limitations* (só um administrador do Lake Formation inclui perfis; criar tabela num local registrado exige a permissão de local de dados).
 - Glue Developer Guide, *Lineage for AWS Glue ETL jobs* e *Querying lineage with the lineage APIs*.
 - IAM User Guide, *Create a role for OpenID Connect federation* (restringir `token.actions.githubusercontent.com:sub`; regras de proteção nos ambientes do GitHub).
+
+## Apagar a base
+
+O bucket do estado tem uma trava contra destruição e o pipeline guarda o estado dele ali. O roteiro completo, com os comandos, está em `docs/runbook.md`, seção "Apagar o ambiente e parar de gastar".
