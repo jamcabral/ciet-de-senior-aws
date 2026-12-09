@@ -147,7 +147,7 @@ data "aws_iam_policy_document" "deploy_apoio" {
     condition {
       test     = "StringEquals"
       variable = "iam:PassedToService"
-      values   = ["glue.amazonaws.com", "states.amazonaws.com"]
+      values   = ["glue.amazonaws.com", "states.amazonaws.com", "redshift.amazonaws.com", "redshift-serverless.amazonaws.com"]
     }
   }
   # A role de deploy não pode alterar a si mesma nem a própria permissão.
@@ -233,4 +233,46 @@ resource "aws_iam_policy" "deploy_apoio" {
 resource "aws_iam_role_policy_attachment" "deploy_apoio" {
   role       = aws_iam_role.deploy.name
   policy_arn = aws_iam_policy.deploy_apoio.arn
+}
+
+# Consumo por SQL (Redshift Serverless): a role de deploy cria o namespace, o workgroup e os
+# limites de custo, na região do pipeline. Os identificadores são gerados pelo serviço, por isso
+# o recurso é a região inteira da conta. A rede é só leitura: o workgroup usa a VPC padrão.
+data "aws_iam_policy_document" "deploy_consumo" {
+  statement {
+    sid       = "RedshiftServerlessDeConsumo"
+    actions   = ["redshift-serverless:*"]
+    resources = ["${local.arn}:redshift-serverless:${local.regiao_conta}:*"]
+  }
+  statement {
+    sid = "LerARedeDoWorkgroup"
+    actions = [
+      "ec2:DescribeVpcs", "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups", "ec2:DescribeAvailabilityZones",
+      "ec2:DescribeVpcAttribute", "ec2:DescribeAddresses", "ec2:DescribeInternetGateways", "ec2:DescribeAccountAttributes",
+      "ec2:DescribeNetworkInterfaces", "ec2:DescribeVpcEndpoints",
+    ]
+    resources = ["*"]
+  }
+  # Na primeira vez, o serviço cria a própria role vinculada (AWSServiceRoleForRedshift).
+  statement {
+    sid       = "RoleVinculadaDoRedshift"
+    actions   = ["iam:CreateServiceLinkedRole"]
+    resources = ["${local.arn}:iam::${var.conta_id}:role/aws-service-role/redshift.amazonaws.com/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:AWSServiceName"
+      values   = ["redshift.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_policy" "deploy_consumo" {
+  name        = "${local.prefixo}-deploy-consumo"
+  description = "Role de deploy: Redshift Serverless de consumo (namespace, workgroup e limites)"
+  policy      = data.aws_iam_policy_document.deploy_consumo.json
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_consumo" {
+  role       = aws_iam_role.deploy.name
+  policy_arn = aws_iam_policy.deploy_consumo.arn
 }

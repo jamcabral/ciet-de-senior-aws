@@ -22,6 +22,15 @@ mock_provider "aws" {
 run "producao" {
   command = plan
 
+  # Landing: esfria sozinho quando deixa de ser lido (90 e 180 dias sem acesso) e some aos 15 anos.
+  assert {
+    condition = (
+      [for t in aws_s3_bucket_intelligent_tiering_configuration.landing.tiering : "${t.access_tier}=${t.days}"] == ["ARCHIVE_ACCESS=90", "DEEP_ARCHIVE_ACCESS=180"] &&
+      one([for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.expiration[0].days if r.id == "landing-esfria-sem-acesso-e-expira-em-15-anos"]) == 5475
+    )
+    error_message = "O landing arquiva o que não é lido há 90 e 180 dias e expira em 15 anos."
+  }
+
   assert {
     condition     = alltrue([for j in aws_glue_job.job : j.execution_class == "STANDARD"])
     error_message = "Em prd os jobs são STANDARD: a janela de fechamento não admite espera por capacidade."
@@ -29,7 +38,7 @@ run "producao" {
 
   assert {
     condition = [for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.id] == [
-      "landing-5-anos-quente-10-frio", "warehouse-intelligent-tiering",
+      "landing-esfria-sem-acesso-e-expira-em-15-anos", "warehouse-intelligent-tiering",
     ]
     error_message = "Em prd o warehouse não expira: só Intelligent-Tiering."
   }

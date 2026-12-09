@@ -1,0 +1,105 @@
+# AWS Glue Data Catalog
+
+## Responsabilidade neste projeto
+
+O Glue Data Catalog é o catálogo das tabelas Iceberg V3. Os jobs o enxergam pelo nome lógico `glue_catalog`; fora da AWS, o mesmo nome aponta para um catálogo de arquivos, e por isso o código é igual no Docker e no Glue.
+
+Além do registro das tabelas, o catálogo concentra os metadados: a descrição de cada tabela e de cada coluna (dicionário de dados), a linhagem, as estatísticas de coluna e a manutenção automática das tabelas (otimizador). Os resultados das avaliações de qualidade também ficam nele ([glue-data-quality.md](glue-data-quality.md)).
+
+## O que está configurado
+
+| Recurso | Onde está no código | Para quê |
+|---|---|---|
+| Databases `bronze`, `silver`, `gold`, `controle` | `infra/pipeline/storage.tf` (`aws_glue_catalog_database.camada`) | Um por camada, com `location_uri` em `warehouse/<camada>`. Os nomes não levam o ambiente: um ambiente por conta |
+| Tabelas Iceberg V3 | Criadas pelos jobs, não pelo Terraform: `src/saldo_contrato/iceberg_io.py` (`criar_tabela`, `substituir_tabela`) | `format-version = 3`, `write.distribution-mode = hash`, particionadas pelo dia (ou por `bucket(N, id_transacao)` nas tabelas de ids) |
+| Descrição de tabela e de coluna | `src/saldo_contrato/data_dictionary.py` | Gravada no catálogo na criação da tabela. Há teste que recusa tabela ou coluna sem descrição. `silver.cosif_dominio` é recriada a cada execução: só a tabela é descrita |
+| Linhagem automática | Nativa do Glue 6.1; permissão `glue:PostLineageEvent` em `infra/pipeline/iam.tf` e no limite de permissões (`infra/bootstrap/permissions_boundary.tf`) | A cada escrita, o Spark envia o que deduz do plano: tabelas lidas, tabela gravada e, quando consegue, de quais colunas cada coluna saiu |
+| Linhagem declarada | `src/saldo_contrato/lineage.py`, chamada ao fim de cada job de camada | Um evento OpenLineage por job com tudo o que leu e gravou, pela API `PostLineageEvent`. Tabela: namespace `arn:aws:glue:<região>:<conta>`, nome `table/<database>/<tabela>`. Pasta: namespace `s3://<bucket>`, nome `/<caminho>` |
+| Script de consulta da linhagem | `scripts/aws/show_lineage.py` | Sobe pelos nós de origem (`get-lineage-node`) e imprime o caminho em texto e em Mermaid. Só lê |
+| Role `saldo-contrato-<ambiente>-estatisticas` | `infra/pipeline/governance.tf` | Assumida pelo Glue para gerar estatísticas de coluna das camadas `silver` e `gold` |
+| Otimizador de tabelas (`aws_glue_catalog_table_optimizer`) e role `saldo-contrato-<ambiente>-otimizador` | `infra/pipeline/governance.tf`, variável `tabelas_criadas` | Retenção de snapshots (7 dias, mantendo ao menos 1) e remoção de arquivos órfãos (3 dias) nas 13 tabelas do pipeline; compactação em 5 delas. Só é criado com `tabelas_criadas = true` |
+
+Tabelas do pipeline:
+
+| Database | Tabelas |
+|---|---|
+| `bronze` | `lancamento_raw`, `lancamento_rejeitado` |
+| `silver` | `lancamento`, `lancamento_quarentena`, `dq_metricas`, `cosif_dominio`, `id_publicado`, `id_candidato` |
+| `gold` | `saldo_contrato_diario`, `saldo_conta_diario`, `classificacao_cosif`, `reconciliacao_agencia` |
+| `controle` | `fechamento_diario` |
+
+Tabelas com compactação: `bronze.lancamento_raw`, `silver.lancamento`, `silver.id_publicado`, `gold.saldo_contrato_diario` e `controle.fechamento_diario`.
+
+Por que duas linhagens: a captura automática não é completa. Quando o DataFrame gravado vem de um cache, ou quando a tabela lida é a mesma que será gravada, parte das origens não aparece. A declaração do job cobre esses pontos, e os dois caminhos formam um grafo só. Falha ao publicar a linhagem vira aviso no log (`linhagem_nao_publicada`) e não derruba o job.
+
+Cuidado com a permissão: `glue:PostLineageEvent` não aceita restrição por recurso. Com um ARN no limite de permissões no lugar de `*`, o Glue nega o envio e descarta os eventos sem derrubar o job. Há teste de plano para isso.
+
+O acesso de consumo às tabelas é governado pelo Lake Formation: ver [lake-formation.md](lake-formation.md).
+
+## Como ver e operar
+
+Listar tabelas e ver uma tabela (schema, descrições, local dos metadados):
+
+```bash
+aws glue get-tables --database-name gold --query 'TableList[].Name' --profile <perfil>
+aws glue get-table --database-name gold --name saldo_contrato_diario --profile <perfil>
+```
+
+Linhagem de uma tabela:
+
+```bash
+python3 scripts/aws/show_lineage.py gold.saldo_conta_diario --perfil <perfil>
+aws glue get-lineage-node --identifier arn:aws:glue:sa-east-1:<conta>:table/gold/saldo_conta_diario --profile <perfil>
+```
+
+No console: AWS Glue > Data Catalog > Tables > a tabela > aba *Lineage*.
+
+Linhagem também por SQL (opcional, uma vez por conta, por quem administra):
+
+```bash
+aws glue put-data-catalog-export-configuration --lineage S3TablesExport=ENABLED --profile <perfil>
+```
+
+Gerar estatísticas de coluna depois de um fechamento:
+
+```bash
+aws glue start-column-statistics-task-run --database-name gold --table-name saldo_contrato_diario \
+  --role <saída role_de_estatisticas do Terraform> --profile <perfil>
+aws glue get-column-statistics-task-runs --database-name gold --table-name saldo_contrato_diario \
+  --query 'ColumnStatisticsTaskRuns[0].[Status,DPUSeconds,ErrorMessage]' --profile <perfil>
+```
+
+A tarefa é cobrada por DPU e, em tabela Iceberg, lê a tabela inteira. O resultado aparece na aba *Column statistics* da tabela.
+
+Otimizador (depois de ligado):
+
+```bash
+aws glue list-table-optimizer-runs --catalog-id <conta> --database-name silver --table-name lancamento --type compaction --profile <perfil>
+```
+
+Versões de uma tabela (snapshots Iceberg), pelo Spark: `SELECT snapshot_id, committed_at, operation FROM glue_catalog.gold.saldo_contrato_diario.snapshots`.
+
+## Situação
+
+| Item | Situação |
+|---|---|
+| Databases | Implantados em homologação e em produção |
+| Tabelas Iceberg V3 com descrições | Criadas pelos jobs em homologação; formato V3 e comentários conferidos no catálogo. Em produção não há tabela: nenhum job rodou |
+| Linhagem automática | Nas primeiras execuções os eventos eram negados pelo limite de permissões e descartados. Depois da correção na base de homologação, nenhum evento foi descartado. O catálogo registrou `landing/cosif_dominio → silver_job → silver.lancamento → gold_job → gold.saldo_conta_diario` (e `gold.saldo_contrato_diario → gold_job`). **Não** registrou bronze → silver nem a origem de `gold.saldo_contrato_diario` (leitura de DataFrame em cache) |
+| Linhagem declarada | Na execução de 32 milhões não foi publicada: o `boto3` do Glue 6.1 é anterior à operação (`'Glue' object has no attribute 'post_lineage_event'`). O código passou a fazer a chamada assinada direto na API. **A confirmar na conta**; o grafo completo ainda não foi visto |
+| Correção do limite de permissões para a linhagem | Aplicada em homologação. **Não aplicada na base de produção** |
+| Exportação da linhagem para SQL | Comando documentado. As fontes não registram que tenha sido executado |
+| Estatísticas de coluna | Role criada e comando no runbook. **Nunca executado**. A permissão correspondente no limite também falta na base de produção |
+| Otimizador de tabelas | Escrito. **Desligado nos dois ambientes** (`tabelas_criadas = false`); nunca exercitado sobre tabelas V3. Em homologação fica desligado de propósito |
+
+## O que mais o serviço oferece e não usamos
+
+Nenhum item abaixo está implementado.
+
+- **Crawlers e classificadores:** descobrem schema a partir dos arquivos. As tabelas aqui nascem com schema explícito.
+- **Glue Schema Registry:** versiona schemas de eventos; não há fluxo de eventos.
+- **Catálogo federado e acesso entre contas:** o desenho de homologação lendo produção sem copiar usaria isso; está só no desenho.
+- **Visões do Data Catalog (multi-dialeto):** serviriam para expor só dias fechados a quem consome; hoje o filtro é um join com a tabela de controle.
+- **Geração automática e agendada de estatísticas de coluna:** hoje a tarefa é disparada à mão.
+- **Política de recurso do catálogo:** o controle de acesso é por IAM e Lake Formation.
+- **Glossário de negócio e produtos de dados (Amazon SageMaker Catalog):** listado como evolução.

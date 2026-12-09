@@ -31,3 +31,7 @@ jobs = {
 # Avaliação do Glue Data Quality sobre o dia (cerca de 300 milhões de linhas): estimativa, a
 # calibrar no teste de carga junto com o prazo de 8 minutos da avaliação.
 workers_avaliacao = 20
+
+# Consumo por SQL: Redshift Serverless com capacidade fixa de 4 RPUs, no máximo 750 s por consulta
+# (teto de US$ 0,50 por consulta em São Paulo) e 2 RPU-hora por dia. Parado, não cobra computação.
+habilitar_redshift = true

@@ -113,6 +113,17 @@ variable "alerta_quarentena" {
   default     = 0.10
 }
 
+variable "landing_dias_ate_arquivar" {
+  description = "Dias sem nenhum acesso depois dos quais um arquivo do landing vai para a camada de arquivamento do S3 Intelligent-Tiering (Archive Access); com o dobro, vai para a Deep Archive Access. O serviço exige no mínimo 90. Arquivo arquivado tem de ser restaurado antes de ser lido de novo."
+  type        = number
+  default     = 90
+
+  validation {
+    condition     = var.landing_dias_ate_arquivar >= 90 && var.landing_dias_ate_arquivar <= 365
+    error_message = "landing_dias_ate_arquivar deve estar entre 90 e 365 (a segunda camada usa o dobro, e o serviço aceita até 730)."
+  }
+}
+
 variable "baldes_de_id" {
   description = "Em quantos baldes a tabela de ids publicados (silver.id_publicado) é dividida. A unicidade de id_transacao é global, contra todos os dias anteriores; a tabela de ids, dividida pelo próprio id, deixa o Spark cruzar os ids do dia com o histórico balde a balde, sem embaralhar o histórico. Vale na criação da tabela: mudar depois exige recriá-la. Dimensionar para baldes de centenas de MB por dia de dados."
   type        = number

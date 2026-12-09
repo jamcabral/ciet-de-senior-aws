@@ -22,6 +22,19 @@ mock_provider "aws" {
 run "homologacao" {
   command = plan
 
+  # Redshift de consumo: capacidade fixa, tempo máximo por consulta e limite diário que desliga.
+  assert {
+    condition = (
+      aws_redshiftserverless_workgroup.consumo[0].base_capacity == 4 &&
+      aws_redshiftserverless_workgroup.consumo[0].max_capacity == 4 &&
+      aws_redshiftserverless_workgroup.consumo[0].publicly_accessible == false &&
+      one([for p in aws_redshiftserverless_workgroup.consumo[0].config_parameter : p.parameter_value if p.parameter_key == "max_query_execution_time"]) == "750" &&
+      aws_redshiftserverless_usage_limit.diario[0].breach_action == "deactivate" &&
+      aws_redshiftserverless_usage_limit.diario[0].amount == 2
+    )
+    error_message = "O Redshift de consumo tem 4 RPUs fixos, 750 s por consulta (US$ 0,50) e 2 RPU-hora por dia com desligamento."
+  }
+
   assert {
     condition     = alltrue([for j in aws_glue_job.job : j.execution_class == "FLEX"])
     error_message = "Em hml os jobs usam a capacidade ociosa (FLEX): não há horário para terminar."
@@ -29,7 +42,7 @@ run "homologacao" {
 
   assert {
     condition = [for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.id] == [
-      "landing-5-anos-quente-10-frio", "warehouse-expira", "warehouse-remove-marcador-de-exclusao",
+      "landing-esfria-sem-acesso-e-expira-em-15-anos", "warehouse-expira", "warehouse-remove-marcador-de-exclusao",
     ]
     error_message = "Em hml o warehouse deve ter as duas regras de expiração e nenhuma de Intelligent-Tiering."
   }

@@ -33,3 +33,7 @@ registrar_eventos_spark = true
 # Avaliação do Glue Data Quality sobre a amostra (66 mil linhas por dia): o mínimo de workers
 # basta. O padrão do serviço (5) pagaria mais que o dobro.
 workers_avaliacao = 2
+
+# Consumo por SQL: Redshift Serverless com capacidade fixa de 4 RPUs, no máximo 750 s por consulta
+# (teto de US$ 0,50 por consulta em São Paulo) e 2 RPU-hora por dia. Parado, não cobra computação.
+habilitar_redshift = true

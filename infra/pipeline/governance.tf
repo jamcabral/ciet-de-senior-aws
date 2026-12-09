@@ -225,6 +225,23 @@ data "aws_iam_policy_document" "confianca_leitor" {
       identifiers = ["arn:${local.particao}:iam::${local.conta}:root"]
     }
   }
+  # Com o Redshift de consumo ligado (consumption.tf), o serviço assume o perfil para ler as
+  # tabelas do esquema externo. O que ele enxerga continua sendo o que a etiqueta permite.
+  dynamic "statement" {
+    for_each = var.habilitar_redshift ? [1] : []
+    content {
+      actions = ["sts:AssumeRole"]
+      principals {
+        type        = "Service"
+        identifiers = ["redshift.amazonaws.com", "redshift-serverless.amazonaws.com"]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "aws:SourceAccount"
+        values   = [local.conta]
+      }
+    }
+  }
 }
 
 resource "aws_iam_role" "leitor" {

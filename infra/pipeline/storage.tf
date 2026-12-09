@@ -108,20 +108,45 @@ resource "aws_s3_bucket_policy" "somente_tls" {
   policy   = data.aws_iam_policy_document.somente_tls[each.key].json
 }
 
-# Retenção do enunciado: 5 anos quente + 10 anos frio.
+# Landing: o arquivo como chegou da origem, guardado para auditoria. Ninguém o altera; os jobs
+# só leem. Quem responde consulta é a bronze (cópia fiel, em tabela). Por isso o landing esfria
+# sozinho: o S3 Intelligent-Tiering acompanha o acesso a cada arquivo e o move para camadas mais
+# baratas conforme ele deixa de ser lido. Com as duas camadas de arquivamento ligadas, o arquivo
+# sem nenhum acesso por var.landing_dias_ate_arquivar dias (padrão 90) vai para a Archive Access
+# e, com o dobro disso, para a Deep Archive Access. O mínimo do serviço é 90 e 180 dias.
+# Consequência: reprocessar um dia cujo arquivo já foi arquivado exige restaurá-lo antes (horas);
+# está no runbook. O arquivo é apagado aos 15 anos (5 + 10 do enunciado).
+resource "aws_s3_bucket_intelligent_tiering_configuration" "landing" {
+  bucket = aws_s3_bucket.dados.id
+  name   = "landing-arquiva-o-que-nao-e-lido"
+
+  filter {
+    prefix = "landing/"
+  }
+  tiering {
+    access_tier = "ARCHIVE_ACCESS"
+    days        = var.landing_dias_ate_arquivar
+  }
+  tiering {
+    access_tier = "DEEP_ARCHIVE_ACCESS"
+    days        = 2 * var.landing_dias_ate_arquivar
+  }
+}
+
+# Retenção do enunciado: 5 anos quente + 10 anos frio. O dado quente são as tabelas (warehouse);
+# o arquivo de origem fica 15 anos no landing, esfriando conforme deixa de ser lido.
 resource "aws_s3_bucket_lifecycle_configuration" "dados" {
   bucket = aws_s3_bucket.dados.id
 
-  # Landing: arquivo de origem imutável. Depois de 5 anos vai para arquivamento; some aos 15.
   rule {
-    id     = "landing-5-anos-quente-10-frio"
+    id     = "landing-esfria-sem-acesso-e-expira-em-15-anos"
     status = "Enabled"
     filter {
       prefix = "landing/"
     }
     transition {
-      days          = 1825
-      storage_class = "DEEP_ARCHIVE"
+      days          = 0
+      storage_class = "INTELLIGENT_TIERING"
     }
     expiration {
       days = 5475

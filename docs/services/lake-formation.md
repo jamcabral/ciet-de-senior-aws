@@ -1,0 +1,81 @@
+# AWS Lake Formation
+
+## Responsabilidade neste projeto
+
+O Lake Formation governa o acesso de quem **consome** o dado. Está em modo híbrido: os jobs que mantêm as tabelas continuam com acesso por IAM, uma role por job; os perfis de leitura entram pelo Lake Formation, recebem permissão por etiqueta (LF-Tags) e são incluídos explicitamente (opt-in).
+
+É o caminho que a AWS documenta para adotar o Lake Formation sem interromper cargas existentes. O grupo `IAMAllowedPrincipals` continua com acesso aos databases e tabelas, e é isso que mantém o caminho por IAM dos jobs.
+
+Os perfis de leitura não têm acesso direto ao S3. Pedem o dado ao Lake Formation, que confere a etiqueta e entrega credenciais temporárias só para o que ela permite, inclusive por coluna.
+
+## O que está configurado
+
+| Recurso | Onde está no código | Para quê |
+|---|---|---|
+| Configuração da conta (`aws_lakeformation_data_lake_settings`) | `infra/bootstrap/governance.tf` | A role de deploy é administradora do Lake Formation; databases e tabelas novos recebem `IAM_ALLOWED_PRINCIPALS` com `ALL`. Única por conta |
+| Registro de `warehouse/` em modo híbrido (`hybrid_access_enabled = true`) | `infra/pipeline/governance.tf` (`aws_lakeformation_resource.warehouse`) | Local de dados governado |
+| Role `saldo-contrato-<ambiente>-lake-formation` | `infra/pipeline/governance.tf` | Role própria com que o serviço acessa o warehouse e a chave. Recomendada para local cifrado com chave gerenciada pelo cliente |
+| Permissão `DATA_LOCATION_ACCESS` para as roles que gravam | `infra/pipeline/governance.tf` (`local_de_dados`) | Num local registrado, criar tabela passa pelo Lake Formation mesmo no modo híbrido. A role de consumo não recebe |
+| LF-Tags `camada`, `dominio`, `classificacao` | `infra/pipeline/governance.tf` | `camada`: bronze, silver, gold, controle. `dominio`: financas_contabilidade. `classificacao`: confidencial, pessoal |
+| Etiquetas nos databases | `infra/pipeline/governance.tf` | Cada database leva camada, domínio e `classificacao = confidencial`; tabelas e colunas herdam |
+| Roles `saldo-contrato-<ambiente>-leitor-contabilidade` e `-leitor-auditoria` | `infra/pipeline/governance.tf` | Perfis de leitura. Assumidas por identidades da própria conta com permissão de IAM para isso |
+| Concessões por etiqueta (`DESCRIBE` em database; `SELECT` e `DESCRIBE` em tabela) | `infra/pipeline/governance.tf` | O que cada perfil enxerga |
+| Inclusões (opt-in) por perfil, em database e em todas as tabelas dele | `infra/pipeline/governance.tf` | Para esses perfis, nesses databases, valem as permissões do Lake Formation |
+| Etiqueta `pessoal` nas colunas que identificam o cliente | `infra/pipeline/governance.tf` (`colunas_pessoais`), variável `tabelas_criadas` | Segunda etapa: `id_contrato` e `id_conta` nas tabelas de bronze, silver e gold; `linha_bruta` e `primeiro_campo` na tabela de rejeitados |
+| Interruptor `habilitar_lake_formation` | `infra/pipeline/governance.tf` | `false` deixa o pipeline só com IAM |
+| Permissões da role de deploy para o Lake Formation | `infra/bootstrap/governance.tf` (política `saldo-contrato-<ambiente>-deploy-governanca`) | Registrar local, criar etiquetas, conceder, incluir perfis |
+
+Perfis de leitura:
+
+| Perfil | Camadas | Classificações | Efeito |
+|---|---|---|---|
+| contabilidade | gold, controle | confidencial | Saldos e totais, sem as colunas pessoais; o controle serve para saber quais dias estão fechados |
+| auditoria | bronze, silver, gold, controle | confidencial, pessoal | Tudo, inclusive quarentenas e colunas pessoais |
+
+Duas etapas, porque as tabelas são criadas pelos jobs e não pelo Terraform:
+
+1. Primeiro `apply`: registro do local, etiquetas, databases etiquetados, perfis e concessões.
+2. Depois do primeiro fechamento, com `tabelas_criadas = true`: etiqueta `pessoal` nas colunas (o perfil de contabilidade deixa de enxergá-las) e otimizador de tabelas ([glue-data-catalog.md](glue-data-catalog.md)).
+
+Limite conhecido: um administrador do Lake Formation pode conceder a si mesmo a leitura de qualquer tabela. A barreira é quem faz o merge que promove para produção, com o plano à vista.
+
+## Como ver e operar
+
+```bash
+aws lakeformation get-data-lake-settings --profile <perfil>
+aws lakeformation list-resources --profile <perfil>
+aws lakeformation list-lf-tags --profile <perfil>
+aws lakeformation get-resource-lf-tags --resource '{"Database":{"Name":"gold"}}' --profile <perfil>
+aws lakeformation list-permissions --principal DataLakePrincipalIdentifier=arn:aws:iam::<conta>:role/saldo-contrato-<ambiente>-leitor-contabilidade --profile <perfil>
+aws lakeformation list-lake-formation-opt-ins --profile <perfil>
+```
+
+No console: AWS Lake Formation > *Data lake locations* (registro), *LF-Tags and permissions*, *Data permissions*, *Hybrid access mode*.
+
+Ligar a segunda etapa em produção: acrescentar `tabelas_criadas = true` a `infra/pipeline/envs/prd/terraform.tfvars` e promover pela esteira, depois do primeiro dia fechado.
+
+Se o deploy falhar com `ConcurrentModificationException` ou `Database ... not found` ao criar uma inclusão: o Lake Formation recusa inclusões simultâneas e demora alguns segundos para enxergar um database novo. A esteira aplica um recurso de cada vez (`-parallelism=1`) por isso. Se ainda acontecer, repetir a esteira; o Terraform continua de onde parou.
+
+## Situação
+
+| Item | Situação |
+|---|---|
+| Configuração da conta (administrador, `IAMAllowedPrincipals`) | Aplicada à mão nas duas contas, com a base |
+| Registro do warehouse, etiquetas, perfis, concessões e inclusões | Aplicados em homologação e em produção pela esteira |
+| Jobs gravando em local registrado (permissão de local de dados) | Exercitado em homologação: os jobs criaram e gravaram as tabelas |
+| Aplicação em série por causa das inclusões simultâneas | Comportamento visto no deploy; a esteira usa `-parallelism=1` |
+| Leitura por um perfil governado | **Nunca exercitada.** Exige um motor que leia Iceberg V3 e respeite o Lake Formation (Glue ou EMR com controle de acesso fino, Redshift); o motor atual do Athena não lê V3 |
+| Restrição por coluna (etiqueta `pessoal`) | **Desligada nos dois ambientes** (`tabelas_criadas = false`). Enquanto isso, as colunas pessoais herdam `confidencial` e o perfil de contabilidade as enxerga na gold |
+| Interruptor `habilitar_lake_formation = false` | Escrito; não foi preciso usar |
+
+O notebook de consumo existente não passa pelo Lake Formation: usa uma role com acesso por IAM ([consumo-redshift-athena.md](consumo-redshift-athena.md)).
+
+## O que mais o serviço oferece e não usamos
+
+Nenhum item abaixo está implementado.
+
+- **Filtro de linha e de célula (data filters):** um perfil regional veria só a própria `cod_agencia`. Listado como evolução.
+- **Modo só Lake Formation (sem `IAMAllowedPrincipals`):** governaria também os jobs. O modo híbrido foi escolhido para não mudar o acesso deles.
+- **Compartilhamento entre contas:** o desenho de homologação lendo produção sem copiar passaria por aqui; está só no desenho.
+- **Integração com o IAM Identity Center (propagação de identidade):** concederia a pessoas e grupos em vez de roles.
+- **Delegação da administração de etiquetas a outros times:** útil com mais domínios; hoje só a role de deploy administra.
