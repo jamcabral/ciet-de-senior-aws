@@ -8,6 +8,10 @@ Hoje existe um caminho de consumo: um notebook Spark do AWS Glue (sessão intera
 
 As tabelas são Iceberg V3, e isso restringe os motores: precisa ser um que leia V3.
 
+![Serviço - Redshift: o consumo em SQL](../img/services/redshift.png)
+
+Fonte editável: [`../architecture.drawio`](../architecture.drawio), página "Serviço - Redshift".
+
 ## O que está configurado
 
 | Recurso | Onde está no código | Para quê |
@@ -139,7 +143,7 @@ FROM sys_serverless_usage GROUP BY 1 ORDER BY 1;
 | Role de consumo | Implantada em homologação; em produção entra na promoção desta versão. Nunca usada |
 | Estatísticas de coluna | Executadas em homologação em 2026-12-09, na tabela `gold.reconciliacao_agencia` (Iceberg V3): a tarefa terminou em menos de 2 minutos, com 154 DPU-s, e as estatísticas ficaram no catálogo (por exemplo, 5 dias distintos em `dt_referencia`). As outras tabelas de consumo ainda não têm estatísticas |
 | Leitura por perfil governado (Lake Formation) | Exercitada pelo Redshift, com o perfil `contabilidade`. O perfil `auditoria` nunca foi usado |
-| Redshift Serverless | **Criado e exercitado em homologação** (em produção ainda não). Conferido na conta: 4 RPUs fixos, 750 s por consulta, limite mensal de 8 RPU-hora, chave do domínio. Os esquemas externos `gold` e `controle` foram criados pelo deploy |
+| Redshift Serverless | **Criado e exercitado em homologação** (produção o recebe na promoção desta versão para a `main`). Conferido na conta: 4 RPUs fixos, 750 s por consulta, limite mensal de 8 RPU-hora, chave do domínio. Os esquemas externos `gold` e `controle` foram criados pelo deploy |
 | Leitura de Iceberg V3 pelo Redshift, com o perfil do Lake Formation | **Provada:** o saldo por contrato de um dia fechado, com junção no controle, devolveu 27.847.441 contratos e saldo de −17.903.016.084,35 em 5,4 segundos, os mesmos números que o job da gold registrou |
 | Corte por linhas lidas | **Não atuou:** três consultas sem filtro sobre 65.118.787 linhas (soma, contagem de distintos e função de janela) terminaram em 2,1, 7,5 e 11,1 segundos, sem interrupção |
 | Tempo máximo por consulta (750 s) | Configurado e conferido na conta. **Não provado com uma consulta real:** prová-lo custa o próprio teto (US$ 0,50) |

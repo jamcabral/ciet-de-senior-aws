@@ -8,6 +8,10 @@ O Lake Formation governa o acesso de quem **consome** o dado. Está em modo híb
 
 Os perfis de leitura não têm acesso direto ao S3. Pedem o dado ao Lake Formation, que confere a etiqueta e entrega credenciais temporárias só para o que ela permite, inclusive por coluna.
 
+![Serviço - Lake Formation: quem lê o quê](../img/services/lake-formation.png)
+
+Fonte editável: [`../architecture.drawio`](../architecture.drawio), página "Serviço - Lake Formation".
+
 ## O que está configurado
 
 | Recurso | Onde está no código | Para quê |
@@ -62,8 +66,8 @@ Se o deploy falhar com `ConcurrentModificationException` ou `Database ... not fo
 | Item | Situação |
 |---|---|
 | Configuração da conta (administrador, `IAMAllowedPrincipals`) | Aplicada à mão nas duas contas, com a base |
-| Registro do warehouse, etiquetas, perfis, concessões e inclusões | Aplicados em homologação e em produção pela esteira no desenho anterior: um local registrado (`warehouse/` do bucket único) e uma permissão de local por role. Os quatro locais (um por bucket de camada) e as sete permissões de local: no código; aplicação nas contas pendente |
-| Jobs gravando em local registrado (permissão de local de dados) | Exercitado em homologação: os jobs criaram e gravaram as tabelas. As execuções citadas foram feitas no bucket único de dados (pastas `landing/` e `warehouse/`), que é o que continua nas contas; um bucket por camada está no código, com a aplicação nas contas pendente |
+| Registro do warehouse, etiquetas, perfis, concessões e inclusões | Aplicados em homologação pela esteira: os quatro locais registrados (um por bucket de camada, em modo híbrido, conferidos na conta) e as sete permissões de local |
+| Jobs gravando em local registrado (permissão de local de dados) | Exercitado em homologação: os jobs criaram e gravaram as tabelas. As medições de volume citadas foram feitas quando as camadas eram pastas de um bucket único; a divisão em um bucket por camada foi aplicada em homologação em 2026-12-09 e exercitada com dois dias fictícios de 200 mil linhas (2026-12-12 e 2026-12-13) |
 | Aplicação em série por causa das inclusões simultâneas | Comportamento visto no deploy; a esteira usa `-parallelism=1` |
 | Leitura por um perfil governado | **Exercitada em homologação** pelo Redshift Serverless de consumo, com o perfil `contabilidade`: o saldo por contrato do dia 2026-12-10, com junção no controle, devolveu 27.847.441 contratos, o mesmo número do log do job da gold. Em produção não há Redshift nem tabela |
 | Perfil `auditoria` | **Nunca usado.** O Redshift não lê tipos complexos em tabelas V3, então a quarentena da silver (coluna `motivos_rejeicao`, uma lista) não é consultável por ele; Spark com controle de acesso fino do Lake Formation não foi testado. O motor atual do Athena não lê V3 |

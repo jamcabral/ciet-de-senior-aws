@@ -8,11 +8,16 @@ A DAG foi escrita para o Amazon MWAA, mas o ambiente MWAA **não é provisionado
 
 Dentro da conta, quem faz a mesma sequência sem depender de uma máquina ligada é o Step Functions: ver [step-functions.md](step-functions.md).
 
+![Serviço - Airflow: a DAG do fechamento diário](../img/services/airflow.png)
+
+Fonte editável: [`../architecture.drawio`](../architecture.drawio), página "Serviço - Airflow".
+
 ## O que está configurado
 
 | Recurso | Onde está no código | Para quê |
 |---|---|---|
-| DAG `fin_saldo_contrato_diario` | `dags/fin_saldo_contrato_diario.py` | Três tarefas: `bronze >> silver >> gold` |
+| DAG `fin_saldo_contrato_diario` | `dags/fin_saldo_contrato_diario.py` | Três tarefas: `ingerir_bronze >> validar_silver >> consolidar_gold`. O id diz o que a tarefa faz (verbo e camada); o job do Glue que cada uma chama continua com o nome da camada |
+| Ativo `saldo_contrato_dia_fechado` (Asset, Airflow 3) | `dags/fin_saldo_contrato_diario.py` (`DIA_FECHADO`) | A tarefa `consolidar_gold` o atualiza quando termina bem. Outra DAG pode ser agendada por ele (`schedule=[DIA_FECHADO]`) e rodar quando o dia fecha, em vez de por horário. Nenhuma DAG deste repositório o consome ainda |
 | Serviço `airflow` do Compose | `docker-compose.yml` | Imagem `apache/airflow:3.3.1-python3.12`, comando `standalone` (banco, agendador e interface num contêiner), porta `127.0.0.1:8089` |
 | Alvos `airflow-local`, `airflow-local-senha`, `airflow-local-parar` | `Makefile` | Subir, ver a senha do usuário `admin`, derrubar |
 | Serviço `dag-test` e alvo `make dag-test` | `docker-compose.yml`, `scripts/validate_dag.py` | Valida a DAG na imagem do Airflow, sem subir o Airflow: importação, ordem das tarefas e parâmetros. Roda no CI |
@@ -40,6 +45,18 @@ O que a DAG usa de recurso do Airflow:
 A variável de ambiente `SALDO_AMBIENTE_AWS` é obrigatória: com ela a DAG monta os nomes dos jobs (`saldo-contrato-<ambiente>-<camada>`). Sem ela, a DAG falha na importação, em vez de chamar os jobs de outro ambiente.
 
 Diferenças entre o Airflow local e um MWAA: aqui a credencial é a do perfil da máquina (lá, a role de execução do ambiente), o executor é sequencial e o banco é SQLite. A imagem não é a do MWAA.
+
+### O que é do Airflow 3 nesta DAG
+
+| Recurso do Airflow 3 | Como aparece aqui | Situação |
+|---|---|---|
+| Task SDK (`airflow.sdk`) | A DAG e o ativo são definidos pela interface nova, separada do agendador | Em uso; validado por `make dag-test` na imagem 3.3.1 |
+| Execução manual sem data lógica | Um disparo manual pode não ter `logical_date`; a DAG usa o dia informado ou, sem ele, o momento do disparo no horário de Brasília | Em uso; coberto por `scripts/validate_dag.py` |
+| Ativos (Assets) | `consolidar_gold` atualiza o ativo `saldo_contrato_dia_fechado`; a interface mostra quem produz e quem consome | Declarado e validado na importação; o evento do ativo ainda não foi observado numa execução, e não há DAG consumidora |
+| Versão da DAG | O Airflow 3 guarda a versão da DAG usada em cada execução; aparece na interface | Do próprio Airflow; não exige código |
+| Agendamento por evento | A DAG começar quando o arquivo chega ao landing (fila do Amazon SQS observada pelo Airflow) | Não usado: exigiria a fila e a notificação do bucket. Evolução |
+
+Sobre os ids: trocar o id de uma tarefa faz o Airflow tratá-la como tarefa nova, e o histórico das execuções antigas deixa de aparecer nela. Por isso o nome é escolhido antes de a DAG ter histórico em produção.
 
 ## Como ver e operar
 

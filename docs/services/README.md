@@ -6,7 +6,7 @@ Contexto comum a todos:
 
 - Duas contas AWS, uma por ambiente (`hml` e `prd`), em `sa-east-1`. Os recursos levam o prefixo `saldo-contrato-<ambiente>`.
 - Toda a infraestrutura é Terraform: `infra/pipeline` (aplicado pela esteira), `infra/bootstrap` (uma vez por conta, à mão) e `infra/cost-guardrail` (conta de gerenciamento, não aplicado).
-- Homologação rodou o pipeline com dados fictícios (seis dias fechados, até 32 milhões de linhas num dia). Produção está implantada num commit anterior ao de homologação (sem o Redshift de consumo, entre outras diferenças) e nenhum job rodou lá.
+- Homologação rodou o pipeline com dados fictícios (até 32 milhões de linhas num dia, quando as camadas eram pastas de um bucket único; e dois dias de 200 mil linhas depois da troca para um bucket por camada). Produção é implantada pela mesma esteira, a partir da `main`, e nenhum job rodou lá.
 - Nos comandos, `<ambiente>` é `hml` ou `prd`, `<conta>` é o ID da conta e `<perfil>` é o perfil da AWS CLI com acesso a ela.
 
 | Serviço | Responsabilidade neste projeto | Arquivo |

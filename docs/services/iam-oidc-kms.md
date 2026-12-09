@@ -117,10 +117,10 @@ Permissão nova em role: a menor possível, com o motivo no comentário, e teste
 
 | Item | Situação |
 |---|---|
-| Base (provedor OIDC, role de deploy, cinco políticas, limite) | Aplicada à mão nas contas de homologação e de produção. A quinta política (`...-deploy-consumo`) e as correções recentes do limite (linhagem e estatísticas de coluna) só estão aplicadas em homologação |
+| Base (provedor OIDC, role de deploy, cinco políticas, limite) | Aplicada à mão nas contas de homologação e de produção, com as cinco políticas, as correções do limite (linhagem e estatísticas de coluna) e os buckets por camada |
 | Entrada por OIDC | Exercitada: a esteira implantou nas duas contas. A confiança usa a identificação imutável do repositório |
-| Roles do pipeline e chave KMS | Implantadas nas duas contas pela esteira. Produção está num commit anterior e ainda não tem as roles `consumo-job` e `estatisticas` |
-| Roles de job (bronze, silver, gold) e de orquestração | Exercitadas em homologação pelas execuções do pipeline, até 32 milhões de linhas num dia. As execuções citadas foram feitas no bucket único de dados (pastas `landing/` e `warehouse/`), que é o que continua nas contas; um bucket por camada está no código, com a aplicação nas contas pendente |
+| Roles do pipeline e chave KMS | Implantadas pela esteira; produção recebe as roles `consumo-job` e `estatisticas` na promoção desta versão para a `main` |
+| Roles de job (bronze, silver, gold) e de orquestração | Exercitadas em homologação pelas execuções do pipeline, até 32 milhões de linhas num dia. As medições de volume citadas foram feitas quando as camadas eram pastas de um bucket único; a divisão em um bucket por camada foi aplicada em homologação em 2026-12-09 e exercitada com dois dias fictícios de 200 mil linhas (2026-12-12 e 2026-12-13) |
 | Roles do job de reavaliação e da avaliação pelo serviço | Exercitadas em homologação nas primeiras medições, quando o portão ainda era um job separado |
 | Limite de permissões | Exercitado em homologação. Barrou a linhagem nas primeiras execuções (`glue:PostLineageEvent` estava com ARN no lugar de `*`); corrigido e reaplicado **em homologação**. Depois disso a linhagem declarada pelos jobs foi publicada |
 | Base de produção | **Atrás de homologação**: faltam a quinta política da role de deploy e as correções do limite (linhagem e estatísticas de coluna) |

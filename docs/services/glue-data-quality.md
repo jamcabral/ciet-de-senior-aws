@@ -83,7 +83,7 @@ Regra nova: entra no arquivo DQDL da camada, com teste. Só use tipos de regra e
 | Item | Situação |
 |---|---|
 | Conjuntos de regras das três camadas e role de avaliação | Implantados em homologação e em produção |
-| Conjunto de regras de alerta e regra de evento `qualidade-reprovada-no-job` | Só em homologação. Produção está num commit anterior e ainda não os tem |
+| Conjunto de regras de alerta e regra de evento `qualidade-reprovada-no-job` | Em homologação. Produção os recebe na promoção desta versão para a `main` |
 | Portão dentro do job, pelo transform | Executado em homologação nas três camadas, em tabelas Iceberg V3, com 10 milhões e com 32 milhões de linhas fictícias e com origem em Parquet (200 mil linhas): 6, 15 e 12 regras aprovadas; resultados publicados no serviço; `dia_fechado` emitido pelo job da gold. Cinco dias fechados: 2026-12-07 a 2026-12-11 |
 | Regras de alerta | Avaliadas em homologação; nos dados fictícios as duas passaram. Na amostra do desafio (só local) a média por dia é 1,38, 1,72 e 2,06 e o alerta da média dispara nos três dias; o da cerca dispara nos dias 20 e 21 (383 e 1.039 contas) |
 | Detecção de anomalias | Vista apontando desvios em homologação: no dia de 200 mil linhas que veio depois dos dias de 32 milhões, as observações registraram a contagem de linhas abaixo do limite inferior aprendido na bronze e na silver (200.000 contra 23,3 milhões), o número de agências distintas (1 contra o mínimo de 23), a média do valor do lançamento e a soma do movimento na gold. A observação não bloqueia o dia; fica no resultado (`aws glue get-data-quality-result`, campo `Observations`) |

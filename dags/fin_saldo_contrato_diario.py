@@ -30,7 +30,7 @@ from datetime import timedelta
 import pendulum
 from airflow.exceptions import AirflowException
 from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
-from airflow.sdk import DAG  # Airflow 3: a definição de DAG vem do Task SDK
+from airflow.sdk import DAG, Asset  # Airflow 3: a definição de DAG e de ativo vem do Task SDK
 
 FUSO = pendulum.timezone("America/Sao_Paulo")
 # Sem valor padrão: num ambiente sem a variável, a DAG falha na importação em vez de chamar os
@@ -50,6 +50,13 @@ DT_PROCESSAMENTO = (
     "{{ (dag_run.conf or {}).get('dt_processamento') "
     "or ((dag_run.logical_date or dag_run.run_after) | dia_em_brasilia) }}"
 )
+
+
+# Ativo (Asset, Airflow 3) que a última tarefa atualiza quando termina bem: "o dia fechou".
+# Outra DAG pode ser agendada por ele (schedule=[DIA_FECHADO]) e rodar quando o saldo do dia
+# estiver aprovado, em vez de por horário; a interface mostra quem produz e quem consome.
+# Nenhuma DAG deste repositório o consome ainda.
+DIA_FECHADO = Asset("saldo_contrato_dia_fechado")
 
 
 def dia_em_brasilia(instante) -> str:
@@ -112,10 +119,13 @@ with DAG(
     tags=["financas", "contabilidade", "saldo-contrato"],
 ) as dag:
 
-    def camada(nome: str, limite: timedelta) -> GlueJobOperator:
+    def camada(tarefa: str, nome: str, limite: timedelta, produz: list | None = None) -> GlueJobOperator:
         return GlueJobComNovaTentativa(
-            task_id=nome,
+            # O id diz o que a tarefa faz (verbo + camada). Trocar o id depois de a DAG ter
+            # histórico faz o Airflow tratá-la como tarefa nova: o nome é escolhido antes.
+            task_id=tarefa,
             job_name=f"{PREFIXO_JOBS}-{nome}",
+            outlets=produz or [],
             # Os demais argumentos (warehouse, caminhos, limites) estão na definição do job.
             script_args={"--dt_processamento": DT_PROCESSAMENTO},
             wait_for_completion=True,
@@ -127,8 +137,9 @@ with DAG(
     # Limite da tarefa = duas tentativas do job no Glue (timeouts de 25, 40 e 25 min) com folga.
     # O portão de qualidade está dentro do job e do limite dele. Pior caso: 55 + 85 + 55 = 195 min,
     # dentro da janela de 240.
-    bronze = camada("bronze", timedelta(minutes=55))
-    silver = camada("silver", timedelta(minutes=85))
-    gold = camada("gold", timedelta(minutes=55))
+    bronze = camada("ingerir_bronze", "bronze", timedelta(minutes=55))
+    silver = camada("validar_silver", "silver", timedelta(minutes=85))
+    # Só a gold aprovada fecha o dia: é ela que atualiza o ativo.
+    gold = camada("consolidar_gold", "gold", timedelta(minutes=55), produz=[DIA_FECHADO])
 
     bronze >> silver >> gold

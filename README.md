@@ -11,12 +11,14 @@ Pipeline diário que ingere os lançamentos contábeis (`fin_contabilidade_saldo
 
 O desenho detalhado, com todos os recursos, está em [`docs/architecture.md`](docs/architecture.md).
 
+**O que o desafio pede e onde está cada item** (as cinco regras de qualidade, as cinco saídas da gold e os requisitos técnicos, com o arquivo, o motivo e a evidência): [`docs/requirements.md`](docs/requirements.md).
+
 O que foi executado:
 
 - **Em Docker local**, com as mesmas versões de Spark, Python e Iceberg do Glue 6.1: os 333 testes e os três dias da amostra do desafio.
 - **Na AWS, em homologação:** a infraestrutura foi implantada pela esteira (GitHub Actions, por OIDC) e o pipeline rodou no AWS Glue 6.1 com 1, 10 e 32 milhões de linhas fictícias por dia (`scripts/generate_synthetic_data.py`), com o portão do AWS Glue Data Quality em cada camada. Foram exercitados também o reprocesso de um dia já fechado (mesmos números), a origem em Parquet particionado, a linhagem de ponta a ponta no Glue Data Catalog e o consumo por SQL no Amazon Redshift Serverless. Os números medidos estão em `docs/architecture.md` (seção 7) e `docs/observability.md`.
-- **Na AWS, em produção:** a infraestrutura foi implantada pela esteira numa versão anterior a esta (ainda com o portão de qualidade em job separado e sem o Redshift de consumo); ela recebe esta versão quando `hml` é promovida para a `main`. Nenhum job rodou lá.
-- **Um bucket por camada:** está no código (Terraform e testes de plano); a aplicação nas contas está pendente. Homologação e produção continuam com um bucket único de dados (pastas `landing/` e `warehouse/`), e as execuções e medições citadas foram feitas nele.
+- **Na AWS, em produção:** a infraestrutura é implantada pela mesma esteira, a partir da `main`, e recebe cada versão quando `hml` é promovida. Nenhum job rodou lá.
+- **Um bucket do S3 por camada:** aplicado em homologação pela esteira em 2026-12-09 e exercitado com dois dias fictícios de 200 mil linhas (2026-12-12 e 2026-12-13): cada tabela ficou no bucket da sua camada, as regras de qualidade passaram (6, 15 e 12) e o Redshift leu a gold pelo Lake Formation. As tabelas de homologação foram recriadas nessa troca; as medições de volume (1, 10 e 32 milhões de linhas) são anteriores, de quando as camadas eram pastas de um bucket único.
 
 A amostra do desafio é confidencial e não foi enviada à AWS: o que rodou na conta são dados inventados pelo gerador.
 
@@ -61,6 +63,28 @@ Outros alvos: `make lint`, `make tf-validate` e `make tf-test` (Terraform: valid
 
 **Criar o ambiente numa conta AWS, com um comando:** `make ambiente-plano AMBIENTE=hml PERFIL=<perfil> EMAIL=<e-mail>` mostra o que seria criado, sem alterar nada, e `make ambiente ...` cria a base da conta e o pipeline com o login da AWS da máquina. O comando descobre a conta, o repositório e o que já existe nela; o que ele pede, o que fica para fazer à mão e o passo a passo completo estão em [`infra/bootstrap/README.md`](infra/bootstrap/README.md).
 
+## Desenhos da arquitetura
+
+O resumo em camadas abre este documento. Os outros quatro desenhos estão abaixo; a fonte editável de todos é [`docs/architecture.drawio`](docs/architecture.drawio), e o texto que os explica é o [`docs/architecture.md`](docs/architecture.md).
+
+**Arquitetura na AWS, com todos os recursos**
+
+![Arquitetura na AWS](docs/img/architecture-aws.png)
+
+**Camadas e tabelas:** o que cada camada guarda, quem grava cada tabela e para onde vai o que é rejeitado
+
+![Camadas e tabelas](docs/img/layers-and-tables.png)
+
+**Esteira e ambientes:** do commit ao deploy em homologação e em produção
+
+![Esteira e ambientes](docs/img/pipeline-and-environments.png)
+
+**O que o desafio pede e onde cada item foi implementado** (o texto, linha a linha, está em [`docs/requirements.md`](docs/requirements.md))
+
+![Entregas do desafio e onde cada uma foi implementada](docs/img/requirements-map.png)
+
+**Um desenho por serviço**, no documento de cada um: [Airflow](docs/services/airflow-mwaa.md), [Step Functions](docs/services/step-functions.md), [Lake Formation](docs/services/lake-formation.md) e [Redshift](docs/services/consumo-redshift-athena.md).
+
 ## Estrutura
 
 ```
@@ -99,7 +123,7 @@ docker/                imagem local (Spark e Iceberg do Glue 6.1) e a pasta de c
                        (imagem própria: a AWS publica imagem oficial do Glue até a 6.0, com Spark 4.1.1 e
                        Python 3.13; a do 6.1, com Spark 4.1.3 e Python 3.14, ainda não existe)
 .github/workflows/     ci.yml (lint, testes, Terraform, DAG, segurança) e deploy.yml (branch hml -> homologação; branch main -> produção)
-docs/                  architecture.md, quarantine.md, runbook.md, observability.md, architecture.drawio (quatro páginas) e img/
+docs/                  architecture.md, quarantine.md, runbook.md, observability.md, requirements.md (cada linha do enunciado, onde está e por que atende), architecture.drawio (nove páginas) e img/
 CONTRIBUTING.md        como uma mudança vai do computador de quem desenvolve até produção
 ```
 
@@ -158,7 +182,7 @@ Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); q
 
 ## Limitações
 
-- **Executado na AWS só em homologação e com dados fictícios.** Produção está implantada numa versão anterior e nunca rodou um job. As medições vão até 32 milhões de linhas num dia; o volume do enunciado (300 milhões por dia) não foi executado, e o custo e o dimensionamento de produção são estimados a partir delas (`docs/architecture.md`, seção 7). Ainda não exercitados na conta: o notebook de consumo, o perfil de leitura de auditoria e o otimizador de tabelas; as estatísticas de coluna foram geradas para uma tabela da gold.
+- **Executado na AWS só em homologação e com dados fictícios.** Produção tem só a infraestrutura, implantada pela esteira, e nunca rodou um job. As medições vão até 32 milhões de linhas num dia; o volume do enunciado (300 milhões por dia) não foi executado, e o custo e o dimensionamento de produção são estimados a partir delas (`docs/architecture.md`, seção 7). Ainda não exercitados na conta: o notebook de consumo, o perfil de leitura de auditoria e o otimizador de tabelas; as estatísticas de coluna foram geradas para uma tabela da gold.
 - **O avaliador local de regras não é o Glue Data Quality:** cobre só os tipos de regra usados nos arquivos e pode divergir do serviço em casos de borda. Serve à demonstração e aos testes das regras.
 - **A avaliação de qualidade olha só o dia processado**, para o tempo dela não crescer com o histórico. A unicidade contra os dias anteriores é garantida pelo job da silver. Uma regra reprovada faz o job da camada rodar duas vezes antes de a falha ser definitiva (os jobs têm uma nova tentativa no Glue).
 - **Governança em duas etapas:** a restrição das colunas pessoais e a manutenção automática das tabelas só entram depois que os jobs criam as tabelas (variável `tabelas_criadas`). Consumir pelo Lake Formation exige um motor que leia Iceberg V3.

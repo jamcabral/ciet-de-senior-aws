@@ -69,7 +69,7 @@ Trocar o e-mail: alterar a variável `EMAIL_ALERTA` do ambiente no GitHub e repe
 | Item | Situação |
 |---|---|
 | Tópico, política e permissão na chave | Implantados em homologação e em produção |
-| Regras do pipeline | Homologação tem as quatro. Produção está num commit anterior e tem três: falta `qualidade-reprovada-no-job`, a que cobre o portão dentro do job. O conjunto de regras de alerta também não existe em produção |
+| Regras do pipeline | Homologação tem as quatro. Produção recebe a quarta (`qualidade-reprovada-no-job`, a que cobre o portão dentro do job) e o conjunto de regras de alerta na promoção desta versão para a `main` |
 | Regra de achados de segurança | Não criada: Macie e GuardDuty estão desligados |
 | Eventos que as regras esperam | Jobs falharam em homologação durante os testes (por exemplo, o portão da gold numa das medições), então houve eventos de falha de job. **Não há registro da conferência de que a regra casou e o aviso saiu** |
 | Regra de qualidade reprovada | Uma reprovação de regra de verdade ainda não aconteceu na conta; nos dados fictícios, as regras de alerta também passaram |

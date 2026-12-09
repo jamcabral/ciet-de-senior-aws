@@ -37,7 +37,7 @@ Dimensionamento por ambiente:
 | gold | G.1X, teto de 4, 32 partições | G.2X, teto de 20, 800 partições |
 | qualidade | G.1X, teto de 4, 32 partições | G.1X, 2 workers, 8 partições |
 
-A tabela mostra o que está no código. Produção está implantada num commit anterior e recebe estes valores na próxima promoção para a `main`.
+A tabela mostra o que está no código. Produção recebe estes valores na promoção para a `main`.
 
 O dimensionamento de produção é estimativa para cerca de 300 milhões de lançamentos por dia, feita a partir das medições de homologação (até 32 milhões de linhas num dia) e a confirmar com teste de carga. O teto da gold em produção é 20 workers porque ela cresce com o número de contratos com saldo, não com as linhas do dia. O de homologação foi escolhido para o teste de 32 milhões de linhas.
 
@@ -97,7 +97,7 @@ Antes de redisparar um job que falhou, confira se a nova tentativa do Glue ainda
 
 ## Situação
 
-Executado em homologação, no Glue 6.1, com dados fictícios (`scripts/generate_synthetic_data.py`). Dias fechados: 2026-12-07 a 2026-12-12. Da quarta linha em diante, o desenho é o atual (três jobs com o portão dentro), em FLEX, com teto de 4 workers G.1X. As execuções citadas foram feitas no bucket único de dados (pastas `landing/` e `warehouse/`), que é o que continua nas contas; um bucket por camada está no código, com a aplicação nas contas pendente.
+Executado em homologação, no Glue 6.1, com dados fictícios (`scripts/generate_synthetic_data.py`). As linhas da tabela até a de 2026-12-12 pela máquina de estados são de quando as camadas eram pastas de um bucket único (seis dias fechados, de 2026-12-07 a 2026-12-12); na troca para um bucket por camada as tabelas foram recriadas, e os dias fechados hoje são 2026-12-12 e 2026-12-13 (as duas últimas linhas). Da quarta linha em diante, o desenho é o atual (três jobs com o portão dentro), em FLEX, com teto de 4 workers G.1X. As medições de volume citadas foram feitas quando as camadas eram pastas de um bucket único; a divisão em um bucket por camada foi aplicada em homologação em 2026-12-09 e exercitada com dois dias fictícios de 200 mil linhas (2026-12-12 e 2026-12-13).
 
 | Execução | Resultado medido |
 |---|---|
@@ -110,6 +110,8 @@ Executado em homologação, no Glue 6.1, com dados fictícios (`scripts/generate
 | 200 mil linhas, origem em Parquet particionado (dia 2026-12-10) | Dia fechado. bronze 157 s / 230 DPU-s; silver 227 s / 509; gold 616 s / 2.172 |
 | 200 mil linhas, CSV, disparado pela DAG no Airflow local (dia 2026-12-11) | Dia fechado em 14 min 28 s. bronze 121 s / 262 DPU-s; silver 159 s / 322; gold 525 s / 1.663. Total 2.247 DPU-s |
 | 200 mil linhas, CSV, pela máquina de estados, com a conferência de cabeçalho pelo critério do Spark (dia 2026-12-12) | Dia fechado; execução em 20 min 43 s (15 min somando os três jobs). bronze 132 s / 317 DPU-s; silver 202 s / 469; gold 563 s / 1.931. Total 2.717 DPU-s. 200.000 lidas, 184.436 válidas, 15.564 em quarentena. Regras aprovadas: 6, 15 e 12 |
+| 200 mil linhas, um bucket por camada, tabelas recriadas (dia 2026-12-12, o primeiro) | Dia fechado em 10 min 16 s. bronze 147 s / 352 DPU-s; silver 210 s / 451; gold 131 s / 350. Total 1.153 DPU-s. 184.436 válidas, 15.564 em quarentena; 184.436 contratos na gold |
+| 200 mil linhas, um bucket por camada (dia 2026-12-13, o segundo) | Dia fechado em 11 min 54 s. bronze 119 s / 239 DPU-s; silver 244 s / 415; gold 196 s / 422. Total 1.076 DPU-s. 184.306 válidas, 15.694 em quarentena; 300.900 contratos na gold, o mesmo número lido pelo Redshift |
 
 O que essas execuções confirmaram:
 
@@ -125,7 +127,7 @@ O que ainda está pendente ou nunca foi exercitado:
 
 | Item | Situação |
 |---|---|
-| Produção | Jobs implantados; **nenhum rodou**. Produção está num commit anterior ao de homologação |
+| Produção | Jobs implantados pela esteira; **nenhum rodou** |
 | Nova tentativa do Glue (`max_retries = 1`) | Configurada. Não há registro de uma execução em que ela tenha ocorrido na conta |
 | Bookmarks | Ligados; por desenho não alteram a leitura. Não há comportamento a validar |
 | Tabela de sistema `job_runs` | Ligada e ACTIVE em homologação; **ainda não consultada por SQL**. Segundo o guia da base (`infra/bootstrap/README.md`, passo 7), a consulta por SQL exige antes integrar o S3 Tables ao Glue Data Catalog, uma vez por conta e região, e essa integração não foi feita em homologação. Não ligada em produção |

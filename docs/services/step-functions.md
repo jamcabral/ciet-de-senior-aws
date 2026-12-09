@@ -8,6 +8,10 @@ Ela só dispara jobs. A regra de negócio, a quarentena, o portão de qualidade 
 
 Existe junto do Airflow porque o ambiente Amazon MWAA não é provisionado (custo fixo). A DAG é a orquestração de referência e roda num Airflow local, que depende de uma máquina ligada e de um perfil com credenciais. A máquina de estados faz a mesma sequência sem nada ligado 24 horas e é implantada pelo Terraform junto com o resto. Ver [airflow-mwaa.md](airflow-mwaa.md).
 
+![Serviço - Step Functions: a máquina de estados do fechamento diário](../img/services/step-functions.png)
+
+Fonte editável: [`../architecture.drawio`](../architecture.drawio), página "Serviço - Step Functions".
+
 ## O que está configurado
 
 | Recurso | Onde está no código | Para quê |

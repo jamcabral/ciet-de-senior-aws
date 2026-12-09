@@ -18,7 +18,7 @@ assert not dagbag.import_errors, f"Erros de importação: {dagbag.import_errors}
 assert "fin_saldo_contrato_diario" in dagbag.dags, "DAG fin_saldo_contrato_diario não encontrada"
 dag = dagbag.dags["fin_saldo_contrato_diario"]
 
-ORDEM = ["bronze", "silver", "gold"]
+ORDEM = ["ingerir_bronze", "validar_silver", "consolidar_gold"]
 assert [t.task_id for t in dag.topological_sort()] == ORDEM
 # Sequência linear: cada tarefa depende só da anterior, e só roda se ela terminar bem.
 for anterior, tarefa in zip([None, *ORDEM], ORDEM, strict=False):
@@ -28,10 +28,14 @@ assert all(t.deferrable is False for t in dag.tasks)  # adiadas, as tarefas cont
 
 # O portão de qualidade de cada camada roda dentro do job dela (AWS Glue Data Quality, no mesmo
 # cluster): não há tarefa de qualidade à parte. Regra reprovada = job em falha = tarefa em falha.
-classe_com_nova_tentativa = type(dag.get_task("bronze"))
+classe_com_nova_tentativa = type(dag.get_task("ingerir_bronze"))
 assert classe_com_nova_tentativa.__name__ == "GlueJobComNovaTentativa"
 assert issubclass(classe_com_nova_tentativa, GlueJobOperator)
 assert not [t.task_id for t in dag.tasks if "qualidade" in t.task_id]
+
+# Ativo (Asset) do Airflow 3: só a tarefa da gold o atualiza, e só quando termina bem ("dia fechado").
+assert [a.name for a in dag.get_task("consolidar_gold").outlets] == ["saldo_contrato_dia_fechado"]
+assert all(not dag.get_task(t).outlets for t in ("ingerir_bronze", "validar_silver"))
 
 # O agendamento vem da variável SALDO_AGENDAMENTO (o make dag-test define a de produção).
 assert dag.schedule == "0 22 * * *", dag.schedule
@@ -39,8 +43,9 @@ assert dag.catchup is False and dag.max_active_runs == 1
 assert dag.dagrun_timeout == timedelta(hours=4)
 assert str(dag.timezone) == "America/Sao_Paulo"
 
-for camada in ("bronze", "silver", "gold"):
-    tarefa = dag.get_task(camada)
+# O id da tarefa diz o que ela faz; o job do Glue continua com o nome da camada.
+for id_da_tarefa, camada in zip(ORDEM, ("bronze", "silver", "gold"), strict=True):
+    tarefa = dag.get_task(id_da_tarefa)
     assert type(tarefa) is classe_com_nova_tentativa
     assert tarefa.job_name == f"saldo-contrato-dev-{camada}", tarefa.job_name
     assert set(tarefa.script_args) == {"--dt_processamento"}
@@ -74,7 +79,7 @@ class _GlueFalso:
 
 
 def executar_com_falha_na_primeira(repete, nova_falha=False, run_id="jr_1"):
-    tarefa = dag.get_task("silver")
+    tarefa = dag.get_task("validar_silver")
     falso = _GlueFalso(repete, nova_falha)
     tarefa.hook = falso  # cached_property: substituível na instância
     tarefa._job_run_id = run_id
@@ -105,7 +110,7 @@ def dia_processado(data_logica, conf=None, disparo=None):
     execucao = DagRunDoSdk.model_construct(
         conf=conf, logical_date=data_logica, run_after=disparo or data_logica
     )
-    tarefa = dag.get_task("bronze")
+    tarefa = dag.get_task("ingerir_bronze")
     return tarefa.render_template(tarefa.script_args, {"dag_run": execucao})["--dt_processamento"]
 
 

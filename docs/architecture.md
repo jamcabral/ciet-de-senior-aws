@@ -10,7 +10,7 @@ O desenho acima é o resumo, em camadas. O dado anda da esquerda para a direita:
 
 ![Arquitetura na AWS](img/architecture-aws.png)
 
-Fonte editável: [`architecture.drawio`](architecture.drawio) (abre no draw.io ou em app.diagrams.net), com quatro páginas: "Visão simples" (o resumo), "Arquitetura AWS" (o detalhe), "Camadas e tabelas" (seção 2) e "Esteira e ambientes" (seção 10). O desenho é organizado pelas zonas da arquitetura de dados:
+Fonte editável: [`architecture.drawio`](architecture.drawio) (abre no draw.io ou em app.diagrams.net), com nove páginas (as quatro últimas, uma por serviço: Airflow, Step Functions, Lake Formation e Redshift, estão nos documentos de [`services/`](services/README.md)): "Visão simples" (o resumo), "Arquitetura AWS" (o detalhe), "Camadas e tabelas" (seção 2), "Esteira e ambientes" (seção 10) e "Requisitos do desafio" (o que o enunciado pede e onde cada item está; o texto, linha a linha, é o [`requirements.md`](requirements.md)). O desenho é organizado pelas zonas da arquitetura de dados:
 
 | Zona | O que tem |
 |---|---|
@@ -27,7 +27,7 @@ O detalhe das contas e da esteira está no diagrama da seção 10.
 
 | Componente | Papel | Situação na entrega |
 |---|---|---|
-| S3 | Um bucket por camada do lakehouse: landing (arquivo de origem, em `ano/mês/dia/<agência>/`), bronze, silver e gold (tabelas Iceberg) e controle; mais o de artefatos | No código; aplicação nas contas pendente. Implantado hoje em hml e prd: um bucket único de dados (pastas `landing/` e `warehouse/`) e o de artefatos; local usa pasta do contêiner |
+| S3 | Um bucket por camada do lakehouse: landing (arquivo de origem, em `ano/mês/dia/<agência>/`), bronze, silver e gold (tabelas Iceberg) e controle; mais o de artefatos | Implantado em hml pela esteira (2026-12-09) e exercitado com dois dias; prd recebe na promoção para a `main`; local usa pasta do contêiner |
 | AWS Glue 6.1 | Engine Spark dos jobs bronze, silver e gold (cada um termina no portão de qualidade da sua camada) e do job de reavaliação; envia a linhagem ao Glue Data Catalog; tabela de sistema `job_runs` com as execuções | Rodou em hml com 1, 10 e 32 milhões de linhas fictícias e com origem em Parquet; testado em Docker com as mesmas versões (Spark 4.1.3, Python 3.14, Iceberg 1.11.0). FLEX em hml, STANDARD em prd |
 | Glue Data Catalog | Catálogo das tabelas Iceberg, com a descrição de cada tabela e coluna, a linhagem, o resultado das avaliações de qualidade e as estatísticas de coluna | Implantado; local usa catálogo de arquivos com o mesmo nome (`glue_catalog`). Estatísticas de coluna: geradas em homologação para uma tabela da gold |
 | Glue Data Quality | Portão de cada camada, dentro do job dela (transform `EvaluateDataQuality`): avalia o dia gravado com regras em DQDL. Reprovada, o passo seguinte não roda (na gold, o dia não fecha) e sai alerta. Regras de alerta e detecção de anomalias avisam sem bloquear | Rodou em hml nas três camadas (6, 15 e 12 regras aprovadas). A detecção de anomalias precisa de três execuções para começar a apontar |
@@ -42,7 +42,7 @@ O detalhe das contas e da esteira está no diagrama da seção 10.
 | Redshift Serverless | Consumo analítico em SQL: lê as tabelas Iceberg V3 da gold e do controle pelo Glue Data Catalog, sem cópia, por esquemas externos que usam um perfil de leitura do Lake Formation. Travas de custo: capacidade fixa de 4 RPUs, tempo máximo por consulta (teto de US$ 0,50 por consulta) e limite mensal de uso; o corte por linhas lidas está configurado, mas não interrompeu leitura do lake nas provas | Terraform (`consumption.tf`). Criado em homologação pela esteira; leu a gold de um dia fechado com os mesmos números do job (27.847.441 contratos em 5,4 s). Em produção ainda não. Detalhes em `docs/services/consumo-redshift-athena.md` |
 | Athena | — | **Não usado:** o motor atual (versão 3, Trino) não lê Iceberg V3; o Athena com DuckDB, que lê, está em prévia e fora de São Paulo |
 
-O que foi executado de verdade: em Docker local, os 333 testes e os três dias da amostra do desafio; na AWS, a infraestrutura dos dois ambientes foi implantada pela esteira, e o pipeline rodou em homologação com 1, 10 e 32 milhões de linhas fictícias por dia, com reprocesso de um dia fechado e com origem em Parquet (seção 7). Em produção nenhum job rodou. A amostra do desafio não foi enviada à AWS. As execuções citadas foram feitas no bucket único de dados (pastas `landing/` e `warehouse/`), que é o que continua nas contas; um bucket por camada está no código, com a aplicação nas contas pendente.
+O que foi executado de verdade: em Docker local, os 333 testes e os três dias da amostra do desafio; na AWS, a infraestrutura dos dois ambientes foi implantada pela esteira, e o pipeline rodou em homologação com 1, 10 e 32 milhões de linhas fictícias por dia, com reprocesso de um dia fechado e com origem em Parquet (seção 7). Em produção nenhum job rodou. A amostra do desafio não foi enviada à AWS. As medições de volume citadas foram feitas quando as camadas eram pastas de um bucket único; a divisão em um bucket por camada foi aplicada em homologação em 2026-12-09 e exercitada com dois dias fictícios de 200 mil linhas (2026-12-12 e 2026-12-13).
 
 ## 2. Camadas
 
@@ -306,7 +306,7 @@ Bronze e silver: reta entre cada dia pequeno (200 mil linhas) e o dia de 32 milh
 
 ## 8. Segurança e governança
 
-Tudo abaixo está no Terraform, salvo o que está marcado como desligado por variável. Está aplicado em homologação, exceto a divisão em um bucket por camada, que está no código e ainda não foi aplicada em nenhuma conta; produção é implantada pela mesma esteira e recebe cada versão quando `hml` é promovida para a `main` (seção 10).
+Tudo abaixo está no Terraform, salvo o que está marcado como desligado por variável. Está aplicado em homologação; produção é implantada pela mesma esteira e recebe cada versão quando `hml` é promovida para a `main` (seção 10).
 
 ### Proteção do dado
 - **Um bucket por camada do lakehouse** (`storage.tf`): `saldo-contrato-<ambiente>-landing-<conta>` (o arquivo como chegou), `-bronze-`, `-silver-` e `-gold-` (as tabelas Iceberg de cada camada, em `s3://<bucket da camada>/<tabela>/`) e `-controle-` (a tabela de controle), além do de artefatos. O controle não é camada de dado; tem bucket próprio porque todos os jobs gravam nele, e pô-lo dentro do bucket de uma camada exigiria dar a todo job escrita numa pasta daquele bucket, e o acesso voltaria a ser definido por pasta, que é o que este desenho evita. Segue a estratégia de buckets que a AWS recomenda para data lake (whitepaper *Storage Best Practices for Data and Analytics Applications*, seção [*Data lake foundation*](https://docs.aws.amazon.com/whitepapers/latest/building-data-lakes/data-lake-foundation.html)), que separa em buckets distintos o dado bruto, o transformado e o curado: aqui, landing e bronze (bruto), silver (transformado) e gold (curado); o bucket de controle é escolha deste projeto. Com ela, acesso, ciclo de vida e auditoria são definidos por bucket, e não por pasta.
@@ -371,7 +371,7 @@ O Airflow (local aqui; MWAA em produção) e o Step Functions mostram **a execu�
 
 ## 10. Homologação, produção e esteira
 
-As duas contas existem e são implantadas pela esteira descrita aqui. Homologação tem a versão anterior à divisão em um bucket por camada (as camadas em pastas de um bucket único de dados) e rodou o pipeline com dados fictícios. Produção foi implantada pela esteira numa versão anterior (ainda com o portão de qualidade em job separado e sem o Redshift de consumo), recebe esta versão quando `hml` é promovida para a `main`, e ainda não rodou nenhum job.
+As duas contas existem e são implantadas pela esteira descrita aqui. Homologação tem a versão deste documento e rodou o pipeline com dados fictícios. Produção é implantada pela mesma esteira, recebe cada versão quando `hml` é promovida para a `main`, e ainda não rodou nenhum job.
 
 ![Esteira e ambientes](img/pipeline-and-environments.png)
 
@@ -459,7 +459,7 @@ As onze áreas de conhecimento do DAMA-DMBOK e quatro práticas transversais, co
 
 ### O que foi confirmado na conta de homologação e o que falta
 
-Confirmado em homologação (2026-12-08 e 2026-12-09, dados fictícios; as execuções citadas foram feitas no bucket único de dados (pastas `landing/` e `warehouse/`), que é o que continua nas contas; um bucket por camada está no código, com a aplicação nas contas pendente):
+Confirmado em homologação (2026-12-08 e 2026-12-09, dados fictícios; as medições de volume citadas foram feitas quando as camadas eram pastas de um bucket único; a divisão em um bucket por camada foi aplicada em homologação em 2026-12-09 e exercitada com dois dias fictícios de 200 mil linhas (2026-12-12 e 2026-12-13)):
 
 - Os jobs no Glue 6.1 gravando e lendo Iceberg **V3** pelo Glue Data Catalog, com os comentários de tabela e coluna no catálogo.
 - O transform do Glue Data Quality avaliando as três camadas dentro do job de cada uma (três jobs por dia) e publicando os resultados; as regras de alerta; a opção de detecção de anomalias aceita.
