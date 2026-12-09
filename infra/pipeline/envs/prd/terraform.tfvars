@@ -35,3 +35,7 @@ workers_avaliacao = 20
 # Consumo por SQL: Redshift Serverless com capacidade fixa de 4 RPUs, no máximo 750 s por consulta
 # (teto de US$ 0,50 por consulta em São Paulo) e 2 RPU-hora por dia. Parado, não cobra computação.
 habilitar_redshift = true
+# Corte por linhas lidas: um dia do saldo por contrato em produção tem 240 a 400 milhões de linhas
+# (80 milhões de contas x 3 a 5 contratos); o corte deixa passar a consulta de um dia inteiro e
+# derruba a que varre vários dias. Estimativa, a calibrar com o uso.
+redshift_linhas_lidas_por_consulta = 500000000

@@ -17,12 +17,20 @@ mock_provider "aws" {
       json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
     }
   }
+  # ARN da chave conhecido já no plano, para conferir que o namespace do Redshift usa a chave do domínio.
+  mock_resource "aws_kms_key" {
+    defaults = {
+      arn = "arn:aws:kms:sa-east-1:111122223333:key/chave-do-dominio"
+    }
+    override_during = plan
+  }
 }
 
 run "homologacao" {
   command = plan
 
-  # Redshift de consumo: capacidade fixa, tempo máximo por consulta e limite diário que desliga.
+  # Redshift de consumo: capacidade fixa, tempo máximo por consulta, limite diário que desliga e
+  # namespace com a chave do domínio.
   assert {
     condition = (
       aws_redshiftserverless_workgroup.consumo[0].base_capacity == 4 &&
@@ -30,9 +38,15 @@ run "homologacao" {
       aws_redshiftserverless_workgroup.consumo[0].publicly_accessible == false &&
       one([for p in aws_redshiftserverless_workgroup.consumo[0].config_parameter : p.parameter_value if p.parameter_key == "max_query_execution_time"]) == "750" &&
       aws_redshiftserverless_usage_limit.diario[0].breach_action == "deactivate" &&
-      aws_redshiftserverless_usage_limit.diario[0].amount == 2
+      aws_redshiftserverless_usage_limit.diario[0].amount == 2 &&
+      aws_redshiftserverless_usage_limit.mensal[0].period == "monthly" &&
+      aws_redshiftserverless_usage_limit.mensal[0].amount == 8 &&
+      aws_redshiftserverless_usage_limit.mensal[0].breach_action == "deactivate" &&
+      one([for p in aws_redshiftserverless_workgroup.consumo[0].config_parameter : p.parameter_value if p.parameter_key == "max_scan_row_count"]) == "50000000" &&
+      aws_redshiftserverless_workgroup.consumo[0].price_performance_target[0].enabled == false &&
+      aws_redshiftserverless_namespace.consumo[0].kms_key_id == aws_kms_key.dominio.arn
     )
-    error_message = "O Redshift de consumo tem 4 RPUs fixos, 750 s por consulta (US$ 0,50) e 2 RPU-hora por dia com desligamento."
+    error_message = "O Redshift de consumo tem 4 RPUs fixos sem escalonamento por IA, 750 s e 50 milhões de linhas lidas por consulta, 2 RPU-hora por dia e 8 por mês com desligamento, e a chave do domínio."
   }
 
   assert {

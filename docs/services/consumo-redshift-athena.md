@@ -4,7 +4,7 @@
 
 Consumo é a leitura das tabelas gold por quem usa o dado. A regra para qualquer consumidor: ler só **dias fechados**, isto é, cruzar com `controle.fechamento_diario` na etapa `qualidade_gold`. Um dia invalidado mantém os dados antigos nas tabelas até ser refeito, e nada obriga o consumidor a consultar o controle.
 
-Hoje existe um caminho de consumo: um notebook Spark do AWS Glue (sessão interativa), só de leitura. O Amazon Redshift Serverless é o destino desenhado para o consumo analítico em SQL e **ainda não foi criado**. O Amazon Athena não é usado, pelos motivos abaixo.
+Hoje existe um caminho de consumo: um notebook Spark do AWS Glue (sessão interativa), só de leitura. O Amazon Redshift Serverless de consumo em SQL está no Terraform (`infra/pipeline/consumption.tf`), com travas de custo, e **ainda não foi criado na conta** (aguarda o deploy). O Amazon Athena não é usado, pelos motivos abaixo.
 
 As tabelas são Iceberg V3, e isso restringe os motores: precisa ser um que leia V3.
 
@@ -16,7 +16,7 @@ As tabelas são Iceberg V3, e isso restringe os motores: precisa ser um que leia
 | Role `saldo-contrato-<ambiente>-consumo-job` | `infra/pipeline/iam.tf` | Role da sessão: lê `silver`, `gold` e `controle`; não grava em nenhuma camada. Acesso por IAM |
 | Role `saldo-contrato-<ambiente>-estatisticas` | `infra/pipeline/governance.tf` | Gera estatísticas de coluna das tabelas de consumo, que o Redshift pede para planejar bem consultas em Iceberg: ver [glue-data-catalog.md](glue-data-catalog.md) |
 | Perfis de leitura governada | `infra/pipeline/governance.tf` | Roles para quem consome pelo Lake Formation, com restrição por etiqueta e por coluna: ver [lake-formation.md](lake-formation.md) |
-| Amazon Redshift Serverless | Nenhum | Não há recurso no Terraform |
+| Amazon Redshift Serverless | `infra/pipeline/consumption.tf` | Namespace e workgroup `saldo-contrato-<ambiente>-consumo`, criptografados com a chave do domínio, na VPC padrão e sem acesso público; as roles dos perfis de leitura do Lake Formation ficam associadas ao namespace. Travas de custo na tabela abaixo |
 | Amazon Athena | Nenhum | Não há workgroup nem recurso no Terraform |
 
 O que o notebook mostra:
@@ -32,7 +32,19 @@ O que o notebook mostra:
 | 7 | Tamanho físico das tabelas, pelas tabelas de metadados do Iceberg |
 | 8 | Latência do fechamento: quando cada etapa foi concluída |
 
-**Redshift Serverless (desenhado, não criado).** O Redshift lê tabelas Iceberg V3 pelo Glue Data Catalog. O desenho prevê um workgroup com limite de gasto, lendo as tabelas gold sem cópia, com as estatísticas de coluna geradas depois de cada fechamento. Para respeitar a classificação por etiqueta, a leitura entraria por um perfil governado pelo Lake Formation.
+**Redshift Serverless.** Lê as tabelas Iceberg V3 pelo Glue Data Catalog, sem cópia: um esquema externo aponta para o database da camada, com a role de um perfil de leitura, e o Lake Formation entrega só o que a etiqueta do perfil permite. Parado, não cobra computação; cobra RPUs x segundos enquanto uma consulta roda, inclusive nas consultas ao lake, com mínimo de 60 segundos.
+
+Travas de custo (todas no Terraform):
+
+| Trava | Valor | Efeito |
+|---|---|---|
+| Capacidade fixa (base = máximo), sem o escalonamento por IA | 4 RPUs | O custo por segundo não muda. O escalonamento por IA é o padrão dos workgroups novos desde abril de 2026 e fica desligado |
+| Tempo máximo por consulta (`max_query_execution_time`) | 750 s | Nenhuma consulta passa de 4 x 750 / 3600 x US$ 0,5976 (tarifa de São Paulo) = US$ 0,50 |
+| Linhas lidas por passo de leitura (`max_scan_row_count`) | 50 milhões em hml, 500 milhões em prd | A consulta que varre demais (o `SELECT *` sem filtro) é interrompida logo que passa do corte e custa a cobrança mínima de 60 s (US$ 0,04). O corte deixa passar um dia inteiro da maior tabela de consumo |
+| Limite diário de uso | 2 RPU-hora (US$ 1,20) | Ao bater, as consultas de usuário são desligadas até o dia seguinte |
+| Limite mensal de uso | 8 RPU-hora (US$ 4,78) | Ao bater, as consultas de usuário são desligadas até o mês seguinte |
+
+Nenhuma consulta é recusada antes de começar pelo custo previsto: nem o Redshift nem o Athena fazem isso. Os dois interrompem a consulta ao atingir o limite e cobram o que rodou até ali (Amazon Redshift Management Guide, "Billing for Amazon Redshift Serverless"; Amazon Athena User Guide, "Configure per-query and per-workgroup data usage controls").
 
 **Athena (não usado).**
 
@@ -68,6 +80,25 @@ ORDER BY s.dt_referencia
 
 Gerar as estatísticas de coluna antes de consultar por outro motor: comando em [glue-data-catalog.md](glue-data-catalog.md).
 
+Redshift (editor de consultas do console, entrando com a identidade do IAM): criar uma vez o esquema externo de cada camada, com a role do perfil de leitura, e consultar.
+
+```sql
+CREATE EXTERNAL SCHEMA gold FROM DATA CATALOG DATABASE 'gold'
+IAM_ROLE 'arn:aws:iam::<conta>:role/saldo-contrato-<ambiente>-leitor-<perfil>';
+
+SELECT dt_referencia, count(*) AS contratos, sum(vl_saldo_acumulado) AS saldo
+FROM gold.saldo_contrato_diario
+WHERE dt_referencia = '<AAAA-MM-DD>'
+GROUP BY dt_referencia;
+```
+
+Quanto o Redshift custou por dia (consulta da documentação da AWS, com a tarifa de São Paulo):
+
+```sql
+SELECT trunc(start_time) AS dia, (sum(charged_seconds) / 3600::double precision) * 0.5976 AS custo_usd
+FROM sys_serverless_usage GROUP BY 1 ORDER BY 1;
+```
+
 ## Situação
 
 | Item | Situação |
@@ -77,7 +108,7 @@ Gerar as estatísticas de coluna antes de consultar por outro motor: comando em 
 | Role de consumo | Implantada em homologação e em produção; nunca usada |
 | Estatísticas de coluna | Role e comando prontos; **nunca executadas** |
 | Leitura por perfil governado (Lake Formation) | **Nunca exercitada** |
-| Redshift Serverless | **Não criado.** Só desenho |
+| Redshift Serverless | No Terraform, com as travas de custo; **não criado na conta** (aguarda o deploy em hml). A confirmar depois de criado: a leitura da gold em Iceberg V3 pelo Lake Formation e se o corte por linhas lidas vale para tabela externa (a documentação fala em "rows in a scan step", sem distinguir) |
 | Athena | **Não usado.** As limitações acima vêm da documentação e do anúncio da AWS; não foram testadas na conta |
 | BI (Amazon QuickSight) | Só desenho |
 
@@ -93,7 +124,7 @@ Glue (sessões e notebooks):
 
 Amazon Redshift:
 
-- **Redshift Serverless lendo o Glue Data Catalog:** é o destino desenhado; falta criar o workgroup e o limite de uso.
+- **Filas de consulta com regras próprias:** travas diferentes por grupo de usuários ou papel; hoje as regras valem para o workgroup inteiro.
 - **Visões materializadas sobre as tabelas do lake:** agregações prontas para BI.
 - **Compartilhamento de dados entre contas (data sharing):** entregaria a gold a outros domínios.
 - **Cópia para tabelas nativas do Redshift:** só se a latência de consulta sobre Iceberg não atender; duplica o dado.

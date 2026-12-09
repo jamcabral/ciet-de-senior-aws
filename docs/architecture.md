@@ -302,7 +302,7 @@ Tudo abaixo está no Terraform e foi aplicado nas duas contas, salvo o que está
 - **Limites:** o Athena não lê Iceberg V3, então exercitar a leitura governada exige um motor que leia V3 e respeite o Lake Formation (Glue ou EMR com controle de acesso fino, Redshift); isso não foi testado. Filtro de linha por `cod_agencia` para perfis regionais fica como evolução.
 
 ### DataSecOps (`security.tf`, `ci.yml`)
-- **No CI, a cada pull request:** varredura de segredos no histórico (gitleaks) e análise estática do Terraform (Checkov), no job `seguranca`. Qualquer achado reprova; as exceções são 14 identificadores (30 ocorrências em arquivos anteriores ao job), cada um com o motivo escrito no workflow ou no próprio recurso.
+- **No CI, a cada pull request:** varredura de segredos no histórico (gitleaks) e análise estática do Terraform (Checkov), no job `seguranca`. Qualquer achado reprova; as exceções são 14 identificadores (30 ocorrências em arquivos anteriores ao job), cada um com o motivo, em `.checkov.yaml` ou no próprio recurso. Os mesmos verificadores rodam na máquina (`make seguranca`), e `make verificar` roda tudo o que o CI roda, antes do push.
 - **Na conta, desligados por variável** (cobram por uso; ligam-se com `habilitar_macie`, `habilitar_trilha_dados`, `habilitar_guardduty`):
   - **Amazon Macie:** job único de descoberta de dado sensível no bucket de dados, com amostragem configurável;
   - **AWS CloudTrail:** trilha só com os eventos de dados do bucket de dados (quem leu, alterou ou apagou cada objeto), com validação de integridade dos arquivos, gravando num bucket de auditoria próprio que a role de deploy configura mas não lê;

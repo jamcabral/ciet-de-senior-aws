@@ -253,6 +253,22 @@ data "aws_iam_policy_document" "deploy_consumo" {
     ]
     resources = ["*"]
   }
+  # O namespace é criptografado com a chave do domínio: o Redshift acessa a chave por concessões
+  # (grants) criadas em nome de quem cria o namespace e o workgroup. Só concessões pedidas por um
+  # serviço da AWS, como a documentação recomenda (Amazon Redshift Management Guide, "Authorizing
+  # use of an AWS KMS customer managed key"; condição kms:GrantIsForAWSResource). As demais ações
+  # de KMS que o Redshift exige de quem chama (Encrypt, Decrypt, GenerateDataKey, DescribeKey) já
+  # estão em "ChaveDoDominio".
+  statement {
+    sid       = "ChaveDoDominioNoRedshift"
+    actions   = ["kms:CreateGrant"]
+    resources = ["${local.arn}:kms:${local.regiao_conta}:key/*"]
+    condition {
+      test     = "Bool"
+      variable = "kms:GrantIsForAWSResource"
+      values   = ["true"]
+    }
+  }
   # Na primeira vez, o serviço cria a própria role vinculada (AWSServiceRoleForRedshift).
   statement {
     sid       = "RoleVinculadaDoRedshift"

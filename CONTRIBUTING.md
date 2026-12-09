@@ -14,7 +14,11 @@ make demo         # os três dias da amostra, se os arquivos do desafio estivere
 make tf-validate  # Terraform, sem conta
 make tf-test      # testes de plano do Terraform, sem conta
 make dag-test     # DAG na imagem do Airflow
+make seguranca    # segredos no histórico (gitleaks) e configuração insegura no Terraform (Checkov)
+make verificar    # tudo o que o CI roda, na mesma ordem
 ```
+
+Antes de cada push, `make verificar`. O CI roda os mesmos alvos, com as mesmas imagens e a mesma configuração (as exceções do Checkov ficam em `.checkov.yaml`, lido pelos dois): o que passa na máquina passa no CI.
 
 Regras do código:
 

@@ -41,7 +41,7 @@ O que o CI roda:
 | `codigo` | `make build` (a mesma imagem usada localmente), `make lint` (ruff), `make test` (pytest com Spark 4.1.3 e Iceberg 1.11.0). Os testes que usam o arquivo real do desafio são pulados |
 | `infraestrutura` | `terraform fmt -check -recursive`, `make tf-validate`, `make tf-test` |
 | `orquestracao` | `make dag-test`: importação da DAG, ordem das tarefas e parâmetros, na imagem do Airflow |
-| `seguranca` | gitleaks no histórico inteiro (qualquer achado reprova) e Checkov sobre `infra/`, com 14 verificações em lista de exceção, cada uma com o motivo |
+| `seguranca` | `make segredos` (gitleaks no histórico inteiro; qualquer achado reprova) e `make checkov` (Checkov sobre `infra/`, com 14 verificações em lista de exceção em `.checkov.yaml`, cada uma com o motivo). Na máquina, `make seguranca` roda os dois e `make verificar` roda tudo o que o CI roda |
 
 A esteira de deploy:
 

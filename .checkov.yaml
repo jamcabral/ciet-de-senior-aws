@@ -1,0 +1,28 @@
+# Configuração do Checkov (análise estática de segurança do Terraform). É a MESMA no CI
+# (.github/workflows/ci.yml) e na máquina (make seguranca, make verificar): o que passa aqui passa lá.
+#
+# Reprova com QUALQUER verificação que falhe, menos as da lista abaixo. O Checkov de código aberto
+# não classifica por severidade; por isso a exceção é por verificação, com o motivo. São achados
+# já conhecidos, todos em arquivos anteriores a esta lista. Cada um sai daqui quando for corrigido
+# ou justificado no próprio recurso com "#checkov:skip=<ID>:<motivo>" (como em security.tf).
+# A exceção vale para o repositório inteiro: enquanto um ID estiver aqui, uma ocorrência nova dele
+# também passa.
+framework:
+  - terraform
+quiet: true
+compact: true
+skip-check:
+  - CKV_AWS_18   # bucket sem registro de acesso: estado, dados, artefatos
+  - CKV_AWS_144  # bucket sem replicação entre regiões: estado, dados, artefatos
+  - CKV2_AWS_61  # bucket sem ciclo de vida: artefatos
+  - CKV2_AWS_62  # bucket sem notificação de eventos: estado, dados, artefatos
+  - CKV_AWS_300  # ciclo de vida sem prazo para upload incompleto: estado, dados (regra do landing)
+  - CKV_AWS_109  # política com gestão de permissões sem restrição: chave KMS (kms:* para a conta), role de deploy
+  - CKV_AWS_111  # política com escrita sem restrição: chave KMS, role de deploy, limite de permissões
+  - CKV_AWS_356  # recurso "*" em ação que aceita restrição: chave KMS, role de deploy, limite de permissões
+  - CKV_AWS_358  # confiança do OIDC do GitHub: condições de claims fora do padrão que a verificação espera
+  - CKV_AWS_195  # jobs Glue sem configuração de segurança associada
+  - CKV_AWS_319  # alarme com ações desligadas: sem_fechamento (de propósito, sem execução agendada)
+  - CKV_AWS_338  # grupos de logs com retenção menor que um ano (90 dias)
+  - CKV_AWS_284  # máquina de estados sem rastreamento do X-Ray
+  - CKV_AWS_285  # máquina de estados sem registro do histórico de execução

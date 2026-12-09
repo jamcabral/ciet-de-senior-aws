@@ -22,6 +22,12 @@ mock_provider "aws" {
 run "producao" {
   command = plan
 
+  # Redshift de consumo em produção: o corte por linhas lidas deixa passar um dia inteiro da gold.
+  assert {
+    condition     = one([for p in aws_redshiftserverless_workgroup.consumo[0].config_parameter : p.parameter_value if p.parameter_key == "max_scan_row_count"]) == "500000000"
+    error_message = "Em produção, o corte por linhas lidas é de 500 milhões (um dia do saldo por contrato tem 240 a 400 milhões)."
+  }
+
   # Landing: esfria sozinho quando deixa de ser lido (90 e 180 dias sem acesso) e some aos 15 anos.
   assert {
     condition = (

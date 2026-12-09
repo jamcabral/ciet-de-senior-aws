@@ -62,38 +62,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # histórico inteiro: um segredo apagado num commit posterior continua exposto
+      # Os mesmos comandos que rodam na máquina (make seguranca): segredos no histórico (gitleaks)
+      # e configuração insegura no Terraform (Checkov, com as exceções de .checkov.yaml).
       - name: Segredos no histórico do repositório (gitleaks)
-        # Qualquer achado reprova. As três variáveis GIT_CONFIG_* só dizem ao git, dentro do
-        # contêiner, que a pasta montada é confiável (ela pertence a outro usuário).
-        run: |
-          docker run --rm -v "$PWD":/repo \
-            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
-            zricethezav/gitleaks:v8.24.0 git /repo --redact --no-banner
+        run: make segredos
       - name: Configuração insegura no Terraform (Checkov)
-        # Reprova com QUALQUER verificação que falhe, menos as da lista abaixo. O Checkov de código
-        # aberto não classifica por severidade; por isso a exceção é por verificação, com o motivo.
-        # São achados já conhecidos (30 ocorrências), todos em arquivos anteriores a este job.
-        # Cada um sai da lista quando for corrigido ou
-        # justificado no próprio recurso com "#checkov:skip=<ID>:<motivo>" (como em security.tf).
-        # A exceção vale para o repositório inteiro: enquanto um ID estiver aqui, uma ocorrência
-        # nova dele também passa.
-        run: |
-          excecoes=(
-            CKV_AWS_18   # bucket sem registro de acesso: estado, dados, artefatos
-            CKV_AWS_144  # bucket sem replicação entre regiões: estado, dados, artefatos
-            CKV2_AWS_61  # bucket sem ciclo de vida: artefatos
-            CKV2_AWS_62  # bucket sem notificação de eventos: estado, dados, artefatos
-            CKV_AWS_300  # ciclo de vida sem prazo para upload incompleto: estado, dados (regra do landing)
-            CKV_AWS_109  # política com gestão de permissões sem restrição: chave KMS (kms:* para a conta), role de deploy
-            CKV_AWS_111  # política com escrita sem restrição: chave KMS, role de deploy, limite de permissões
-            CKV_AWS_356  # recurso "*" em ação que aceita restrição: chave KMS, role de deploy, limite de permissões
-            CKV_AWS_358  # confiança do OIDC do GitHub: condições de claims fora do padrão que a verificação espera
-            CKV_AWS_195  # jobs Glue sem configuração de segurança associada
-            CKV_AWS_319  # alarme com ações desligadas: sem_fechamento (de propósito, sem execução agendada)
-            CKV_AWS_338  # grupos de logs com retenção menor que um ano (90 dias)
-            CKV_AWS_284  # máquina de estados sem rastreamento do X-Ray
-            CKV_AWS_285  # máquina de estados sem registro do histórico de execução
-          )
-          docker run --rm -v "$PWD":/src bridgecrew/checkov:3.4.14 \
-            -d /src/infra --framework terraform --quiet --compact \
-            --skip-check "$(IFS=,; echo "${excecoes[*]}")"
+        run: make checkov

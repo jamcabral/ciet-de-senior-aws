@@ -300,13 +300,23 @@ run "tamanho_das_politicas_cabe_no_iam" {
 
   assert {
     condition = alltrue([
-      for politica in [data.aws_iam_policy_document.deploy_infra.json, data.aws_iam_policy_document.deploy_apoio.json, data.aws_iam_policy_document.deploy_seguranca.json, data.aws_iam_policy_document.deploy_governanca.json] :
+      for politica in [data.aws_iam_policy_document.deploy_infra.json, data.aws_iam_policy_document.deploy_apoio.json, data.aws_iam_policy_document.deploy_seguranca.json, data.aws_iam_policy_document.deploy_governanca.json, data.aws_iam_policy_document.deploy_consumo.json] :
       length(replace(politica, "/\\s/", "")) < 6144
     ])
     error_message = "Alguma política da role de deploy passa do tamanho máximo de uma política gerenciada (6.144 caracteres)."
   }
 
-  # São quatro políticas gerenciadas anexadas (embutidas, somariam mais que os 10.240 do IAM).
+  # Redshift de consumo: a role de deploy só cria concessões de KMS pedidas por um serviço da AWS
+  # (o Redshift, para usar a chave do domínio no namespace).
+  assert {
+    condition = alltrue([
+      for st in jsondecode(data.aws_iam_policy_document.deploy_consumo.json).Statement :
+      st.Condition.Bool["kms:GrantIsForAWSResource"] == "true" if contains(flatten([st.Action]), "kms:CreateGrant")
+    ]) && contains([for st in jsondecode(data.aws_iam_policy_document.deploy_consumo.json).Statement : st.Sid], "ChaveDoDominioNoRedshift")
+    error_message = "kms:CreateGrant na role de deploy só para concessões pedidas por serviço da AWS."
+  }
+
+  # São cinco políticas gerenciadas anexadas (embutidas, somariam mais que os 10.240 do IAM).
   assert {
     condition     = aws_iam_policy.deploy_infra.name == "saldo-contrato-hml-deploy-infraestrutura" && aws_iam_role_policy_attachment.deploy_governanca.role == "saldo-contrato-hml-deploy"
     error_message = "As permissões da role de deploy são políticas gerenciadas anexadas."

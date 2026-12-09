@@ -13,7 +13,7 @@ DIA    ?=
 
 .DEFAULT_GOAL := build
 COSIF  ?= $(DADOS)/cosif_dominio.csv
-.PHONY: build smoke test lint shell clean bronze bronze-todos silver silver-todos gold gold-todos qualidade dia demo sql quarentena tf-fmt tf-validate tf-test dag-test airflow-local airflow-local-senha airflow-local-parar
+.PHONY: build smoke test lint shell clean bronze bronze-todos silver silver-todos gold gold-todos qualidade dia demo sql quarentena tf-fmt tf-validate tf-test dag-test segredos checkov seguranca verificar airflow-local airflow-local-senha airflow-local-parar
 
 bronze: ## Ingestão de um dia na bronze: make bronze DIA=2026-08-20
 	@$(RODAR) python jobs/bronze_job.py --dt_processamento "$(DIA)" --caminho_origem $(ORIGEM)
@@ -103,6 +103,26 @@ tf-test: ## Testes do Terraform (só plano, sem conta AWS): diferenças entre hm
 
 dag-test: ## Valida a DAG na imagem oficial do Airflow (sem ambiente MWAA)
 	$(COMPOSE) run --rm -T dag-test
+
+# Análise estática de segurança, com as mesmas imagens e a mesma configuração do CI (ci.yml).
+segredos: ## Procura credencial exposta em todo o histórico do git (gitleaks)
+	docker run --rm -v "$(CURDIR)":/repo \
+	  -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+	  zricethezav/gitleaks:v8.24.0 git /repo --redact --no-banner
+
+checkov: ## Procura configuração insegura no Terraform (Checkov, exceções em .checkov.yaml)
+	docker run --rm -v "$(CURDIR)":/src bridgecrew/checkov:3.4.14 --config-file /src/.checkov.yaml -d /src/infra
+
+seguranca: segredos checkov ## Os dois verificadores de segurança do CI
+
+verificar: ## Tudo o que o CI roda, na mesma ordem: rodar antes de cada push
+	$(MAKE) --no-print-directory lint
+	$(MAKE) --no-print-directory test WAREHOUSE=/tmp/wh
+	docker run --rm -v "$(CURDIR)":/workspace -w /workspace/infra hashicorp/terraform:1.11 fmt -check -recursive
+	$(MAKE) --no-print-directory tf-validate
+	$(MAKE) --no-print-directory tf-test
+	$(MAKE) --no-print-directory dag-test
+	$(MAKE) --no-print-directory seguranca
 
 # Só monta ~/.aws se existir (o Docker criaria a pasta se ela não existisse).
 PASTA_AWS := $(if $(wildcard $(HOME)/.aws),$(HOME)/.aws,)
