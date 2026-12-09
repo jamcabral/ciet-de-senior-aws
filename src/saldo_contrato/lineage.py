@@ -29,7 +29,7 @@ NAMESPACE_DOS_JOBS = "saldo-contrato"
 
 
 def pasta_s3(caminho: str) -> tuple[str, str]:
-    """``s3://bucket/landing/tabela/2026/12/08/`` -> (``s3://bucket``, ``/landing/tabela``).
+    """``s3://bucket-do-landing/tabela/2026/12/08/`` -> (``s3://bucket-do-landing``, ``/tabela``).
 
     A pasta do dia (e a da partição, em Parquet) fica de fora: a origem é a pasta do conjunto de
     dados, a mesma em todos os dias.

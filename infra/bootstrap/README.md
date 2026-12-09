@@ -12,19 +12,19 @@ Prepara uma conta AWS para receber o pipeline pela esteira do GitHub. É aplicad
 |---|---|
 | Bucket `saldo-contrato-<ambiente>-tfstate-<conta>` | Estado do Terraform do ambiente, na própria conta: versionado, criptografado, só por TLS, sem acesso público |
 | Provedor OIDC do GitHub | O GitHub Actions entra na conta sem chave de acesso |
-| Role `saldo-contrato-<ambiente>-deploy` | Assumida pela esteira. Só aceita este repositório, o ambiente do GitHub de mesmo nome e a branch do ambiente (`hml` em homologação, `main` em produção). Mexe em recursos com o prefixo `saldo-contrato-<ambiente>`, nos quatro databases do catálogo (`bronze`, `silver`, `gold`, `controle`, que não levam prefixo: um ambiente por conta) e nos conjuntos de regras do Glue Data Quality da conta. As ações de chave KMS valem para qualquer chave da conta (ver abaixo). Não pode assumir as roles que cria |
-| Política `saldo-contrato-<ambiente>-limite` | Limite de permissões (*permissions boundary*) das roles do pipeline: só os dois buckets do pipeline, ler, criar e atualizar tabela, enviar linhagem, logs do Glue, a chave e métricas, rodar os jobs e a avaliação de qualidade, pedir dado ao Lake Formation; de IAM, só entregar a role de qualidade ao Glue. A role de deploy só consegue criar ou alterar uma role se ela levar esse limite, e não pode retirá-lo nem alterá-lo. Sem isso, a esteira poderia criar uma role com permissão total e assumi-la |
+| Role `saldo-contrato-<ambiente>-deploy` | Assumida pela esteira. Só aceita este repositório, o ambiente do GitHub de mesmo nome e a branch do ambiente (`hml` em homologação, `main` em produção). Mexe em recursos com o prefixo `saldo-contrato-<ambiente>` (de buckets, só os seis do pipeline, pelo nome: os cinco de dados, um por camada, e o de artefatos), nos quatro databases do catálogo (`bronze`, `silver`, `gold`, `controle`, que não levam prefixo: um ambiente por conta) e nos conjuntos de regras do Glue Data Quality da conta. As ações de chave KMS valem para qualquer chave da conta (ver abaixo). Não pode assumir as roles que cria |
+| Política `saldo-contrato-<ambiente>-limite` | Limite de permissões (*permissions boundary*) das roles do pipeline: só os mesmos seis buckets do pipeline, ler, criar e atualizar tabela, enviar linhagem, logs do Glue, a chave e métricas, rodar os jobs e a avaliação de qualidade, pedir dado ao Lake Formation; de IAM, só entregar a role de qualidade ao Glue. A role de deploy só consegue criar ou alterar uma role se ela levar esse limite, e não pode retirá-lo nem alterá-lo. Sem isso, a esteira poderia criar uma role com permissão total e assumi-la |
 | Configuração do Lake Formation da conta | A role de deploy vira administradora do Lake Formation (só um administrador cria etiquetas, concede permissões e inclui perfis no modo híbrido), e databases e tabelas novos continuam acessíveis por IAM, que é como os jobs trabalham. Única por conta: se a conta já tiver administradores, informe-os em `administradores_lake_formation` para não removê-los |
 | Orçamento `saldo-contrato-<ambiente>-mensal` | E-mail com 80% do limite gasto e quando a previsão do mês passa do limite. Avisa; não bloqueia |
 
 Diferenças entre os ambientes na role de deploy:
 
 - **hml e prd:** a role não roda job nem apaga tabela. A esteira só implanta.
-- **prd:** tem, além disso, negado o acesso direto ao conteúdo do bucket de dados.
+- **prd:** tem, além disso, negado o acesso direto ao conteúdo dos cinco buckets de dados (landing, bronze, silver, gold e controle).
 
 Limites conhecidos destas permissões:
 
-- **A proteção do dado de produção vale para o acesso direto e evita acidente, não ataque.** A role de deploy administra o bucket e o catálogo pelo Terraform (pode mudar política e ciclo de vida, e apagar um database) e implanta o código dos jobs que leem o dado. Contra uma mudança maliciosa por esse caminho, o controle é o merge na `main`, feito por quem responde por produção, e a conferência da esteira contra homologação; o plano fica no log da execução.
+- **A proteção do dado de produção vale para o acesso direto e evita acidente, não ataque.** A role de deploy administra os buckets e o catálogo pelo Terraform (pode mudar política e ciclo de vida, e apagar um database) e implanta o código dos jobs que leem o dado. Contra uma mudança maliciosa por esse caminho, o controle é o merge na `main`, feito por quem responde por produção, e a conferência da esteira contra homologação; o plano fica no log da execução.
 - **Superusuária do banco do Redshift de consumo:** quem cria o namespace do Redshift Serverless vira superusuário do banco dele. É com essa identidade que a esteira cria os esquemas externos. Por esse caminho a role de deploy consegue consultar o que os esquemas expõem (a gold e o controle, pelo perfil de leitura). Vale o mesmo controle dos itens desta lista: o merge na `main` e a conferência da esteira.
 - **Administradora do Lake Formation:** um administrador pode conceder a si mesmo a leitura de qualquer tabela. Vale o mesmo controle do item acima: o merge na `main` e a conferência da esteira.
 - **Chave KMS:** as ações de chave valem para qualquer chave da conta, porque criar chave não aceita restrição por nome. A conta é dedicada ao pipeline; restringir por etiqueta é um ajuste para depois do primeiro deploy.
@@ -35,6 +35,45 @@ Limites conhecidos destas permissões:
 A máquina não precisa de Terraform nem de AWS CLI: os comandos rodam em Docker. O que precisa existir é um perfil da AWS (`~/.aws`) com acesso de administração à conta do ambiente, com credenciais temporárias. Nenhuma chave vai para o repositório nem para o GitHub.
 
 Os valores (conta, e-mail, limite) são informados na hora; não são gravados em arquivo versionado.
+
+### Caminho rápido: um comando
+
+Para criar o ambiente inteiro numa conta, com o login da AWS da máquina (por exemplo, `aws sso login`), informando só três valores:
+
+```bash
+make ambiente-plano AMBIENTE=hml PERFIL=<perfil da conta> EMAIL=<e-mail>   # mostra o que seria criado; não altera nada
+make ambiente       AMBIENTE=hml PERFIL=<perfil da conta> EMAIL=<e-mail>   # cria (pergunta antes de aplicar)
+```
+
+O comando (`scripts/aws/setup_environment.sh`) faz, em ordem, os passos 1 a 3 abaixo e depois aplica o pipeline (`infra/pipeline`):
+
+| O que ele descobre sozinho | Como |
+|---|---|
+| Número da conta | do login (`sts get-caller-identity`) |
+| Repositório, como o GitHub o identifica no token | da role de deploy, se já existe; senão, do `origin` do git e, com o `gh` instalado, da identificação imutável |
+| Se a conta já tem o provedor OIDC do GitHub | lista os provedores da conta (ou o estado da base, se ela já foi aplicada) |
+| Quem já administra o Lake Formation | lê a configuração da conta e mantém os administradores |
+| Se a base já foi aplicada | o bucket do estado existe; nesse caso usa o estado que está nele |
+| Branch que implanta | `hml` para homologação, `main` para produção |
+
+| O que você informa | |
+|---|---|
+| `AMBIENTE` | `hml` ou `prd` |
+| `PERFIL` | perfil da AWS com acesso de administração à conta do ambiente |
+| `EMAIL` | recebe o alerta de orçamento e os alertas do pipeline |
+| `ORCAMENTO` (opcional) | limite mensal em dólares; padrão 10 |
+| `PIPELINE` (opcional) | `local` (padrão): aplica o pipeline daqui, sem GitHub. `esteira`: aplica só a base e mostra os comandos `gh` que configuram o ambiente no GitHub, para o deploy passar a ser pelo push. `nenhum`: só a base |
+
+O que nenhum Terraform faz, e o comando lembra no fim: confirmar o e-mail dos alertas (o SNS e o orçamento mandam uma mensagem com um link), enviar dados ao bucket do landing e iniciar o fechamento de um dia.
+
+Cuidados:
+
+- **Escolha um caminho por ambiente** (`local` ou `esteira`). Quem cria o Redshift de consumo vira superusuário do banco dele, e é com essa identidade que os esquemas externos são criados; um ambiente criado daqui e depois passado para a esteira precisa ter o Redshift de consumo recriado pela esteira (ou desligado com `habilitar_redshift = false`).
+- O comando usa uma pasta de trabalho por ambiente (`.ambientes/<ambiente>/`, fora do controle de versão): a cópia da base, o estado local da primeira aplicação, até ele ir para o bucket, e os planos.
+- Em produção, a conta precisa de cota do Glue para os workers de `envs/prd/terraform.tfvars`, e o Redshift de consumo usa a VPC padrão da conta.
+- **O que foi exercitado:** o modo `plano`, numa conta que já tem a base e o pipeline (descoberta dos valores e os dois planos). A criação do zero numa conta nova e o modo `aplicar` não foram executados por este comando; os passos que ele encadeia são os mesmos descritos abaixo, que foram executados à mão nas duas contas.
+
+Os passos 1 a 5 abaixo são o mesmo caminho, à mão.
 
 ### 1. Planejar e aplicar (estado local)
 
@@ -108,7 +147,7 @@ A esteira vem desativada: os jobs de deploy só rodam se a variável de reposit�
 
 ### 6. Enviar a amostra para o landing de hml (uma vez, opcional)
 
-A amostra do desafio é confidencial e não está no repositório. (Para testar com dados fictícios, em qualquer volume, ver `docs/runbook.md`, "Testar em volume com dados fictícios".) Depois do primeiro deploy em hml (o bucket de dados é criado pela esteira):
+A amostra do desafio é confidencial e não está no repositório. (Para testar com dados fictícios, em qualquer volume, ver `docs/runbook.md`, "Testar em volume com dados fictícios".) Depois do primeiro deploy em hml (o bucket do landing é criado pela esteira):
 
 ```bash
 # na raiz do repositório
@@ -118,7 +157,7 @@ python3 scripts/aws/split_sample.py \
   /tmp/landing-hml
 
 docker run --rm -v $HOME/.aws:/root/.aws:ro -e AWS_PROFILE=<perfil da conta de hml> -v /tmp/landing-hml:/dados:ro \
-  amazon/aws-cli s3 sync /dados s3://<bucket de dados de hml>/landing/
+  amazon/aws-cli s3 sync /dados s3://<bucket do landing de hml>/
 ```
 
 A esteira não depende da amostra: ela só implanta. A amostra serve para rodar os jobs em homologação à mão (`docs/runbook.md`, "Conferir uma mudança em homologação com dados").

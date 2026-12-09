@@ -4,8 +4,8 @@
 # booleana (padrão false) e os recursos usam "count". Ligar é uma decisão de custo, tomada por
 # ambiente em envs/<ambiente>/terraform.tfvars.
 #
-#   habilitar_macie        -> Amazon Macie: procura dado sensível (CPF, cartão, credencial) no bucket de dados.
-#   habilitar_trilha_dados -> AWS CloudTrail: registra quem leu, gravou ou apagou cada objeto do bucket de dados.
+#   habilitar_macie        -> Amazon Macie: procura dado sensível (CPF, cartão, credencial) nos buckets de dados (o landing e os das camadas).
+#   habilitar_trilha_dados -> AWS CloudTrail: registra quem leu, gravou ou apagou cada objeto dos buckets de dados.
 #   habilitar_guardduty    -> Amazon GuardDuty com proteção do S3: detecta acesso anômalo ao dado.
 #
 # Fontes (AWS):
@@ -16,13 +16,13 @@
 #   - GuardDuty User Guide, "GuardDuty S3 Protection".
 
 variable "habilitar_macie" {
-  description = "Liga o Amazon Macie na conta e cria o job de descoberta de dado sensível no bucket de dados. Pago: por bucket da conta e por GB inspecionado."
+  description = "Liga o Amazon Macie na conta e cria o job de descoberta de dado sensível nos buckets de dados. Pago: por bucket da conta e por GB inspecionado."
   type        = bool
   default     = false
 }
 
 variable "macie_amostragem_percentual" {
-  description = "Percentual dos objetos do bucket de dados que o job do Macie inspeciona (1 a 100). O job cobra por GB inspecionado: em volume de produção, reduzir."
+  description = "Percentual dos objetos dos buckets de dados que o job do Macie inspeciona (1 a 100). O job cobra por GB inspecionado: em volume de produção, reduzir."
   type        = number
   default     = 100
 
@@ -33,7 +33,7 @@ variable "macie_amostragem_percentual" {
 }
 
 variable "habilitar_trilha_dados" {
-  description = "Cria a trilha do CloudTrail com os eventos de dados do S3 do bucket de dados e o bucket de auditoria que a recebe. Pago: por evento de dados entregue."
+  description = "Cria a trilha do CloudTrail com os eventos de dados do S3 dos buckets de dados e o bucket de auditoria que a recebe. Pago: por evento de dados entregue."
   type        = bool
   default     = false
 }
@@ -58,11 +58,12 @@ variable "habilitar_guardduty" {
 locals {
   # ARNs montados pelo nome (e não lidos dos recursos) para serem conhecidos já no plano: é o
   # que deixa o teste do Terraform conferir o que a trilha registra.
-  arn_bucket_dados = "arn:${local.particao}:s3:::${aws_s3_bucket.dados.bucket}"
-  nome_trilha      = "${local.prefixo}-dados"
-  arn_trilha       = "arn:${local.particao}:cloudtrail:${var.regiao}:${local.conta}:trail/${local.nome_trilha}"
-  nome_auditoria   = "${local.prefixo}-auditoria-${local.conta}"
-  arn_auditoria    = "arn:${local.particao}:s3:::${local.nome_auditoria}"
+  # Os buckets que guardam dado: o landing e os das camadas.
+  arns_dos_buckets_de_dados = [for n in sort(keys(local.nomes_dos_buckets)) : "arn:${local.particao}:s3:::${local.nomes_dos_buckets[n]}"]
+  nome_trilha               = "${local.prefixo}-dados"
+  arn_trilha                = "arn:${local.particao}:cloudtrail:${var.regiao}:${local.conta}:trail/${local.nome_trilha}"
+  nome_auditoria            = "${local.prefixo}-auditoria-${local.conta}"
+  arn_auditoria             = "arn:${local.particao}:s3:::${local.nome_auditoria}"
   # Role que o próprio Macie cria na conta ao ser ligado (service-linked role).
   role_do_macie = "arn:${local.particao}:iam::${local.conta}:role/aws-service-role/macie.amazonaws.com/AWSServiceRoleForAmazonMacie"
 }
@@ -78,7 +79,7 @@ resource "aws_macie2_account" "conta" {
   status = "ENABLED"
 }
 
-# O bucket de dados é criptografado com a chave do domínio (SSE-KMS). O Macie só inspeciona um
+# Os buckets de dados são criptografados com a chave do domínio (SSE-KMS). O Macie só inspeciona um
 # objeto se puder descriptografá-lo, e a única ação de KMS de que precisa é kms:Decrypt
 # (Macie User Guide, "Allowing Macie to use a customer managed AWS KMS key").
 # A documentação dá a permissão por um statement na política da chave; aqui ela é dada por uma
@@ -94,21 +95,21 @@ resource "aws_kms_grant" "macie" {
   depends_on = [aws_macie2_account.conta]
 }
 
-# Job de descoberta: roda uma vez, quando é criado, só no bucket de dados. Não é agendado de
+# Job de descoberta: roda uma vez, quando é criado, só nos buckets de dados. Não é agendado de
 # propósito: o Macie cobra por GB inspecionado, e um job diário inspecionaria todo dia o volume
 # novo. Para repetir a inspeção, recriar o job (terraform apply -replace) ou trocar para
 # job_type = "SCHEDULED".
 resource "aws_macie2_classification_job" "dados" {
   count               = var.habilitar_macie ? 1 : 0
   name                = "${local.prefixo}-dado-sensivel"
-  description         = "Descoberta de dado sensivel no bucket de dados do pipeline"
+  description         = "Descoberta de dado sensivel nos buckets de dados do pipeline"
   job_type            = "ONE_TIME"
   sampling_percentage = var.macie_amostragem_percentual
 
   s3_job_definition {
     bucket_definitions {
       account_id = local.conta
-      buckets    = [aws_s3_bucket.dados.bucket]
+      buckets    = [for n in sort(keys(local.nomes_dos_buckets)) : local.buckets[n].bucket]
     }
   }
 
@@ -122,10 +123,10 @@ resource "aws_macie2_classification_job" "dados" {
 # leitura e escrita de objeto são "eventos de dados" e só são registrados se pedidos.
 # ---------------------------------------------------------------------------------------------
 
-# Bucket próprio para os registros: separado do bucket de dados para que quem lê o dado não
+# Bucket próprio para os registros: separado dos buckets de dados para que quem lê o dado não
 # alcance (nem apague) a prova de quem leu.
 resource "aws_s3_bucket" "auditoria" {
-  #checkov:skip=CKV_AWS_18:Registro de acesso deste bucket exigiria um terceiro bucket; a trilha ja registra o bucket de dados, que e o ativo protegido.
+  #checkov:skip=CKV_AWS_18:Registro de acesso deste bucket exigiria um terceiro bucket; a trilha ja registra os buckets de dados, que e o ativo protegido.
   #checkov:skip=CKV_AWS_144:Replicacao entre regioes dobra o custo de armazenamento e nao e requisito; a integridade vem da validacao de arquivo de log.
   #checkov:skip=CKV_AWS_145:SSE-S3 de proposito; ver o comentario no recurso de criptografia abaixo.
   #checkov:skip=CKV2_AWS_62:Nenhum consumidor de notificacao de evento para os registros de auditoria.
@@ -254,7 +255,7 @@ resource "aws_s3_bucket_policy" "auditoria" {
 }
 
 resource "aws_cloudtrail" "dados" {
-  #checkov:skip=CKV_AWS_67:Trilha de uma regiao de proposito; o bucket de dados so existe nesta regiao e a trilha so registra os objetos dele.
+  #checkov:skip=CKV_AWS_67:Trilha de uma regiao de proposito; os buckets de dados so existem nesta regiao e a trilha so registra os objetos dele.
   #checkov:skip=CKV_AWS_35:Registros com SSE-S3 de proposito; ver o comentario na criptografia do bucket de auditoria.
   #checkov:skip=CKV2_AWS_10:Sem copia para o CloudWatch Logs; cobraria a ingestao de cada evento de dados. Consulta pelo Athena sobre o bucket.
   #checkov:skip=CKV_AWS_252:Sem topico SNS por arquivo entregue; nenhum consumidor. Os alertas do pipeline saem pelo EventBridge.
@@ -266,17 +267,17 @@ resource "aws_cloudtrail" "dados" {
   # apagado depois de entregue (CloudTrail User Guide, "Validating CloudTrail log file integrity").
   enable_log_file_validation = true
 
-  # Só esta região e só eventos de dados: a trilha existe para o bucket de dados, não para
+  # Só esta região e só eventos de dados: a trilha existe para os buckets de dados, não para
   # auditar a conta inteira (isso é papel de uma trilha da organização).
   is_multi_region_trail         = false
   include_global_service_events = false
 
-  # Seletor avançado: só objetos do bucket de dados. O ARN termina em "/" porque o ARN de um
+  # Seletor avançado: só objetos dos buckets de dados. O ARN termina em "/" porque o ARN de um
   # objeto é "<arn do bucket>/<chave>" (CloudTrail User Guide, "Logging data events", exemplo
   # "Log all Amazon S3 events for an Amazon S3 bucket by using advanced event selectors").
   # Sem o filtro, a trilha registraria (e cobraria) todos os buckets da conta.
   advanced_event_selector {
-    name = "Objetos do bucket de dados"
+    name = "Objetos dos buckets de dados"
     field_selector {
       field  = "eventCategory"
       equals = ["Data"]
@@ -287,7 +288,7 @@ resource "aws_cloudtrail" "dados" {
     }
     field_selector {
       field       = "resources.ARN"
-      starts_with = ["${local.arn_bucket_dados}/"]
+      starts_with = [for arn in local.arns_dos_buckets_de_dados : "${arn}/"]
     }
   }
 

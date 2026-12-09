@@ -72,7 +72,7 @@ Por isso também a conferência em homologação é feita pelo log dos jobs, e n
 
 ## Como ver e operar
 
-Abrir o notebook: console do AWS Glue > Notebooks > enviar `notebooks/consumption.ipynb`, escolher a role `saldo-contrato-<ambiente>-consumo-job`. Antes de rodar, trocar `BUCKET_DE_DADOS` pelo bucket de dados do ambiente (saída `bucket_dados` do Terraform). Ao terminar, rodar a última célula (`%stop_session`).
+Abrir o notebook: console do AWS Glue > Notebooks > enviar `notebooks/consumption.ipynb`, escolher a role `saldo-contrato-<ambiente>-consumo-job`. Antes de rodar, trocar `BUCKET_DE_CONTROLE` pelo bucket de controle do ambiente (saída `buckets_das_camadas` do Terraform): cada tabela é achada pelo catálogo; a sessão só precisa de um local padrão para o catálogo Iceberg, e o de controle é o que os jobs usam. Ao terminar, rodar a última célula (`%stop_session`).
 
 Custo do notebook: parado, nada. A sessão cobra por DPU-hora enquanto está ativa (mínimo de 2 DPUs e de 1 minuto).
 

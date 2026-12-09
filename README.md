@@ -13,9 +13,10 @@ O desenho detalhado, com todos os recursos, está em [`docs/architecture.md`](do
 
 O que foi executado:
 
-- **Em Docker local**, com as mesmas versões de Spark, Python e Iceberg do Glue 6.1: os 332 testes e os três dias da amostra do desafio.
+- **Em Docker local**, com as mesmas versões de Spark, Python e Iceberg do Glue 6.1: os 333 testes e os três dias da amostra do desafio.
 - **Na AWS, em homologação:** a infraestrutura foi implantada pela esteira (GitHub Actions, por OIDC) e o pipeline rodou no AWS Glue 6.1 com 1, 10 e 32 milhões de linhas fictícias por dia (`scripts/generate_synthetic_data.py`), com o portão do AWS Glue Data Quality em cada camada. Foram exercitados também o reprocesso de um dia já fechado (mesmos números), a origem em Parquet particionado, a linhagem de ponta a ponta no Glue Data Catalog e o consumo por SQL no Amazon Redshift Serverless. Os números medidos estão em `docs/architecture.md` (seção 7) e `docs/observability.md`.
 - **Na AWS, em produção:** a infraestrutura foi implantada pela esteira numa versão anterior a esta (ainda com o portão de qualidade em job separado e sem o Redshift de consumo); ela recebe esta versão quando `hml` é promovida para a `main`. Nenhum job rodou lá.
+- **Um bucket por camada:** está no código (Terraform e testes de plano); a aplicação nas contas está pendente. Homologação e produção continuam com um bucket único de dados (pastas `landing/` e `warehouse/`), e as execuções e medições citadas foram feitas nele.
 
 A amostra do desafio é confidencial e não foi enviada à AWS: o que rodou na conta são dados inventados pelo gerador.
 
@@ -29,7 +30,7 @@ Os dois arquivos do desafio (`fin_contabilidade_saldo_contrato.csv` e `cosif_dom
 make build     # imagem com Spark 4.1.3 + Iceberg 1.11.0 (~2 min na primeira vez)
 make clean     # se já rodou uma versão anterior: o formato das tabelas mudou
 make demo      # os três dias da amostra: bronze, silver e gold, cada job com o seu portão de qualidade (alguns minutos)
-make test      # 332 testes (alguns minutos)
+make test      # 333 testes (alguns minutos)
 ```
 
 Consultar o resultado:
@@ -57,6 +58,8 @@ Fora da AWS não existe o Glue Data Quality: na demonstração local, as mesmas 
 Reprocessar um dia invalida esse dia e os seguintes, que precisam ser refeitos em ordem; o roteiro completo de demonstração dos bloqueios está em `docs/runbook.md`.
 
 Outros alvos: `make lint`, `make tf-validate` e `make tf-test` (Terraform: validação e testes só de plano, sem conta), `make dag-test` (DAG do Airflow 3.3.1, a versão mais recente do Amazon MWAA), `make airflow-local` (Airflow em Docker, na mesma versão, com a mesma DAG; as tarefas disparam os jobs na AWS e precisam de um perfil com credenciais).
+
+**Criar o ambiente numa conta AWS, com um comando:** `make ambiente-plano AMBIENTE=hml PERFIL=<perfil> EMAIL=<e-mail>` mostra o que seria criado, sem alterar nada, e `make ambiente ...` cria a base da conta e o pipeline com o login da AWS da máquina. O comando descobre a conta, o repositório e o que já existe nela; o que ele pede, o que fica para fazer à mão e o passo a passo completo estão em [`infra/bootstrap/README.md`](infra/bootstrap/README.md).
 
 ## Estrutura
 
@@ -132,7 +135,7 @@ Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); q
 - **Linhagem:** no Glue 6.1 cada job envia ao Glue Data Catalog o que leu e o que escreveu, por tabela e por coluna (`scripts/aws/show_lineage.py` mostra o caminho); além disso, toda linha carrega a execução e o arquivo de origem.
 - **Observabilidade:** painel e alarmes no CloudWatch, avisos pelo EventBridge e SNS, execuções dos jobs na tabela de sistema `job_runs` do Glue. O que ver e onde: `docs/observability.md`.
 - **Consumo:** por SQL no Amazon Redshift Serverless (gold e controle, com travas de custo; criado em homologação) e pelo notebook Spark do Glue (`notebooks/consumption.ipynb`), que traz o extrato consolidado e o analítico de um contrato. Os dois são só de leitura e só sobre dias fechados. O notebook ainda não foi executado na AWS; as consultas dos extratos foram conferidas no Spark local.
-- **Governança:** Lake Formation em modo híbrido: os jobs seguem com acesso por IAM (uma role por job, só com as camadas que usa) e quem consome o dado entra por etiquetas (camada, domínio, classificação), com as colunas que identificam o cliente restritas. Descrição de cada tabela e coluna no catálogo.
+- **Governança:** Lake Formation em modo híbrido: os jobs seguem com acesso por IAM (uma role por job, só com os buckets das camadas que usa: no S3, cada camada tem o seu bucket) e quem consome o dado entra por etiquetas (camada, domínio, classificação), com as colunas que identificam o cliente restritas. Descrição de cada tabela e coluna no catálogo.
 - **Segurança:** criptografia com chave própria, só TLS, OIDC sem chave de acesso, limite de permissões nas roles que a esteira cria, análise estática e busca de segredos no CI. Macie, trilha de auditoria do CloudTrail e GuardDuty estão no Terraform, desligados por variável por causa do custo.
 - **Orquestração:** uma DAG do Airflow, pensada para o MWAA, que aqui roda num Airflow local em Docker; e, implantada pelo Terraform, uma máquina de estados do Step Functions com a mesma sequência de três jobs, disparada à mão. Sem agendamento em nenhuma das duas.
 - **Homologação e produção:** uma conta AWS para cada, o mesmo Terraform com valores por ambiente, e uma esteira com uma branch por ambiente: o merge na branch `hml` implanta em homologação; o merge na `main` implanta em produção, e só passa se o conteúdo for idêntico ao que já está implantado em homologação. A esteira entrega código e infraestrutura e não executa o pipeline de dados: rodar os jobs com dados é ação de quem opera o ambiente. Detalhes em `docs/architecture.md`.

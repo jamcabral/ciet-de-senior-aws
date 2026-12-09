@@ -1,4 +1,4 @@
-# Menor privilégio: uma role por job, cada uma só com as camadas que lê e escreve.
+# Menor privilégio: uma role por job, cada uma só com os buckets das camadas que lê e escreve.
 locals {
   acessos = {
     # landing: subpasta que o job lê ("" = não lê o landing). controle: etapas concluídas por dia.
@@ -60,9 +60,14 @@ data "aws_iam_policy_document" "job" {
   }
 
   statement {
-    sid       = "ListarBuckets"
-    actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
-    resources = [aws_s3_bucket.dados.arn, aws_s3_bucket.artefatos.arn]
+    sid     = "ListarBuckets"
+    actions = ["s3:ListBucket", "s3:GetBucketLocation"]
+    # Só os buckets que o job usa: o de artefatos, o landing (se lê) e os das suas camadas.
+    resources = concat(
+      [aws_s3_bucket.artefatos.arn],
+      each.value.landing != "" ? [aws_s3_bucket.landing.arn] : [],
+      [for c in distinct(concat(each.value.le, each.value.escreve)) : local.bucket_da_camada[c].arn],
+    )
   }
 
   dynamic "statement" {
@@ -70,7 +75,7 @@ data "aws_iam_policy_document" "job" {
     content {
       sid       = "LerLanding"
       actions   = ["s3:GetObject"]
-      resources = ["${aws_s3_bucket.dados.arn}/landing/${each.value.landing}/*"]
+      resources = ["${aws_s3_bucket.landing.arn}/${each.value.landing}/*"]
     }
   }
 
@@ -79,7 +84,7 @@ data "aws_iam_policy_document" "job" {
     content {
       sid       = "LerCamadas"
       actions   = ["s3:GetObject"]
-      resources = [for c in each.value.le : "${aws_s3_bucket.dados.arn}/warehouse/${c}/*"]
+      resources = [for c in each.value.le : "${local.bucket_da_camada[c].arn}/*"]
     }
   }
 
@@ -88,7 +93,7 @@ data "aws_iam_policy_document" "job" {
     content {
       sid       = "EscreverCamadas"
       actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
-      resources = [for c in each.value.escreve : "${aws_s3_bucket.dados.arn}/warehouse/${c}/*"]
+      resources = [for c in each.value.escreve : "${local.bucket_da_camada[c].arn}/*"]
     }
   }
 

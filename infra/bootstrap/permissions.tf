@@ -8,8 +8,10 @@
 locals {
   regiao_conta = "${var.regiao}:${var.conta_id}"
   camadas      = ["bronze", "silver", "gold", "controle"]
-  # Nomes dos buckets criados por infra/pipeline (storage.tf).
-  buckets_do_pipeline = ["${local.prefixo}-dados-${var.conta_id}", "${local.prefixo}-artefatos-${var.conta_id}"]
+  # Nomes dos buckets criados por infra/pipeline (storage.tf): um por camada do lakehouse (o
+  # landing e um por database do catálogo) e o de artefatos.
+  buckets_de_dados    = [for n in concat(["landing"], local.camadas) : "${local.prefixo}-${n}-${var.conta_id}"]
+  buckets_do_pipeline = concat(local.buckets_de_dados, ["${local.prefixo}-artefatos-${var.conta_id}"])
   # ARN montado pelo nome (e não lido do recurso) para a política ser conhecida já no plano.
   arn_estado = "${local.arn}:s3:::${local.prefixo}-tfstate-${var.conta_id}"
 }
@@ -31,7 +33,7 @@ data "aws_iam_policy_document" "deploy_infra" {
     resources = [local.arn_estado]
   }
 
-  # Só os dois buckets do pipeline, pelo nome. O bucket do estado tem o mesmo prefixo e fica
+  # Só os buckets do pipeline, pelo nome. O bucket do estado tem o mesmo prefixo e fica
   # de fora: nele a role só alcança as duas chaves do statement "EstadoDoTerraform".
   statement {
     sid     = "BucketsDoPipeline"
@@ -85,8 +87,8 @@ data "aws_iam_policy_document" "deploy_infra" {
   # A role de deploy não roda job nem apaga tabela, em nenhum ambiente: a esteira só implanta.
   # Quem roda os jobs é a máquina de estados, o Airflow ou uma pessoa com o próprio acesso.
 
-  # Em produção, a role de deploy administra o bucket de dados mas não lê, grava nem apaga
-  # diretamente o que está dentro dele. É barreira contra acidente, não contra ataque: quem
+  # Em produção, a role de deploy administra os buckets de dados mas não lê, grava nem apaga
+  # diretamente o que está dentro deles. É barreira contra acidente, não contra ataque: quem
   # administra um bucket pelo Terraform pode mudar a política e o ciclo de vida dele, apagar um
   # database do catálogo, e a esteira implanta o código dos jobs que leem o dado. O controle
   # contra isso é quem faz o merge na main e a conferência da esteira contra homologação.
@@ -96,7 +98,7 @@ data "aws_iam_policy_document" "deploy_infra" {
       sid       = "SemAcessoAoDadoDeProducao"
       effect    = "Deny"
       actions   = ["s3:GetObject*", "s3:PutObject*", "s3:DeleteObject*"]
-      resources = ["${local.arn}:s3:::${local.prefixo}-dados-${var.conta_id}/*"]
+      resources = [for bucket in local.buckets_de_dados : "${local.arn}:s3:::${bucket}/*"]
     }
   }
 }

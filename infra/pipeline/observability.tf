@@ -260,12 +260,12 @@ data "aws_iam_policy_document" "qualidade" {
   statement {
     sid       = "LerOsArquivosDasCamadas"
     actions   = ["s3:GetObject"]
-    resources = [for c in keys(local.camadas_avaliadas) : "${aws_s3_bucket.dados.arn}/warehouse/${c}/*"]
+    resources = [for c in keys(local.camadas_avaliadas) : "${local.bucket_da_camada[c].arn}/*"]
   }
   statement {
-    sid       = "ListarOBucket"
+    sid       = "ListarOsBuckets"
     actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
-    resources = [aws_s3_bucket.dados.arn]
+    resources = [for c in keys(local.camadas_avaliadas) : local.bucket_da_camada[c].arn]
   }
   statement {
     sid       = "Descriptografar"

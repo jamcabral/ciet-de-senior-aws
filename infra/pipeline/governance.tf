@@ -99,7 +99,7 @@ locals {
   } : {}
 }
 
-# --- Registro do warehouse no Lake Formation, em modo híbrido ---
+# --- Registro dos buckets das camadas no Lake Formation, em modo híbrido ---
 # Role própria, e não a role de serviço do Lake Formation: é o que a documentação recomenda para
 # local criptografado com chave gerenciada pelo cliente ("Registering an encrypted Amazon S3
 # location"), e um local registrado com a role de serviço não pode ter os parâmetros alterados.
@@ -129,12 +129,12 @@ data "aws_iam_policy_document" "lake_formation" {
   statement {
     sid       = "DadosDoWarehouse"
     actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = ["${aws_s3_bucket.dados.arn}/warehouse/*"]
+    resources = [for c in local.camadas : "${local.bucket_da_camada[c].arn}/*"]
   }
   statement {
-    sid       = "ListarOBucket"
+    sid       = "ListarOsBuckets"
     actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
-    resources = [aws_s3_bucket.dados.arn]
+    resources = [for c in local.camadas : local.bucket_da_camada[c].arn]
   }
   statement {
     sid       = "ChaveDoDominio"
@@ -150,22 +150,30 @@ resource "aws_iam_role_policy" "lake_formation" {
   policy = data.aws_iam_policy_document.lake_formation.json
 }
 
-resource "aws_lakeformation_resource" "warehouse" {
-  count                 = local.governanca
-  arn                   = "${aws_s3_bucket.dados.arn}/warehouse"
+# Um local registrado por bucket de camada.
+resource "aws_lakeformation_resource" "camada" {
+  for_each              = var.habilitar_lake_formation ? local.bucket_da_camada : {}
+  arn                   = each.value.arn
   role_arn              = aws_iam_role.lake_formation[0].arn
   hybrid_access_enabled = true
   depends_on            = [aws_iam_role_policy.lake_formation]
 }
 
 # Os jobs criam as tabelas: precisam da permissão de local de dados (sem ela, a escrita falha).
-# Só as roles que gravam: a de consumo (notebook) lê e não recebe esta permissão.
+# Uma permissão por role e por camada em que ela grava: a role do job da bronze recebe o local da
+# bronze e o do controle, e nenhum outro. A de consumo (notebook) só lê e não recebe nenhuma.
+locals {
+  locais_de_escrita = merge([
+    for nome, acesso in local.acessos : { for c in acesso.escreve : "${nome}-${c}" => { role = nome, camada = c } }
+  ]...)
+}
+
 resource "aws_lakeformation_permissions" "local_de_dados" {
-  for_each    = var.habilitar_lake_formation ? { for nome, role in aws_iam_role.job : nome => role if length(local.acessos[nome].escreve) > 0 } : {}
-  principal   = each.value.arn
+  for_each    = var.habilitar_lake_formation ? local.locais_de_escrita : {}
+  principal   = aws_iam_role.job[each.value.role].arn
   permissions = ["DATA_LOCATION_ACCESS"]
   data_location {
-    arn = aws_lakeformation_resource.warehouse[0].arn
+    arn = aws_lakeformation_resource.camada[each.value.camada].arn
   }
 }
 
@@ -330,7 +338,7 @@ resource "aws_lakeformation_opt_in" "leitor_database" {
       name       = aws_glue_catalog_database.camada[each.value.camada].name
     }
   }
-  depends_on = [aws_lakeformation_resource.warehouse, aws_lakeformation_permissions.leitor_databases]
+  depends_on = [aws_lakeformation_resource.camada, aws_lakeformation_permissions.leitor_databases]
 }
 
 resource "aws_lakeformation_opt_in" "leitor_tabelas" {
@@ -345,7 +353,7 @@ resource "aws_lakeformation_opt_in" "leitor_tabelas" {
       wildcard      = true
     }
   }
-  depends_on = [aws_lakeformation_resource.warehouse, aws_lakeformation_permissions.leitor_tabelas]
+  depends_on = [aws_lakeformation_resource.camada, aws_lakeformation_permissions.leitor_tabelas]
 }
 
 # --- Manutenção das tabelas Iceberg pelo Glue Data Catalog (segunda etapa) ---
@@ -363,12 +371,12 @@ data "aws_iam_policy_document" "otimizador" {
   statement {
     sid       = "ArquivosDasTabelas"
     actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = [for c in local.camadas : "${aws_s3_bucket.dados.arn}/warehouse/${c}/*"]
+    resources = [for c in local.camadas : "${local.bucket_da_camada[c].arn}/*"]
   }
   statement {
-    sid       = "ListarOBucket"
+    sid       = "ListarOsBuckets"
     actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
-    resources = [aws_s3_bucket.dados.arn]
+    resources = [for c in local.camadas : local.bucket_da_camada[c].arn]
   }
   statement {
     sid     = "TabelasNoCatalogo"
@@ -384,7 +392,7 @@ data "aws_iam_policy_document" "otimizador" {
     actions   = ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey*", "kms:DescribeKey"]
     resources = [aws_kms_key.dominio.arn]
   }
-  # O warehouse é um local registrado no Lake Formation: o otimizador pede o acesso ao dado por
+  # Os buckets das camadas são locais registrados no Lake Formation: o otimizador pede o acesso ao dado por
   # ele (Glue Developer Guide, "Table optimization prerequisites"). As tabelas mantêm o grupo
   # IAMAllowedPrincipals, então não é preciso concessão de tabela no Lake Formation.
   statement {
@@ -457,12 +465,12 @@ data "aws_iam_policy_document" "estatisticas" {
   statement {
     sid       = "LerAsTabelasEGravarAsEstatisticas"
     actions   = ["s3:GetObject", "s3:PutObject"]
-    resources = [for c in local.camadas_com_estatisticas : "${aws_s3_bucket.dados.arn}/warehouse/${c}/*"]
+    resources = [for c in local.camadas_com_estatisticas : "${local.bucket_da_camada[c].arn}/*"]
   }
   statement {
-    sid       = "ListarOBucket"
+    sid       = "ListarOsBuckets"
     actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
-    resources = [aws_s3_bucket.dados.arn]
+    resources = [for c in local.camadas_com_estatisticas : local.bucket_da_camada[c].arn]
   }
   statement {
     sid = "TabelasEEstatisticasNoCatalogo"

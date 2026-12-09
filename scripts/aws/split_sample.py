@@ -7,7 +7,7 @@ dias. Este script gera, numa pasta local, a mesma estrutura que os jobs esperam 
     <saida>/cosif_dominio/cosif_dominio.csv
 
 Roda uma vez, à mão, antes da primeira validação em homologação (a amostra é confidencial e não
-está no repositório). Depois, a pasta é enviada para s3://<bucket de dados de hml>/landing/.
+está no repositório). Depois, a pasta é enviada para s3://<bucket do landing de hml>/.
 
 Uso: python3 scripts/aws/split_sample.py <csv da amostra> <csv do domínio COSIF> <pasta de saída>
 """

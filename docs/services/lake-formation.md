@@ -13,9 +13,9 @@ Os perfis de leitura não têm acesso direto ao S3. Pedem o dado ao Lake Formati
 | Recurso | Onde está no código | Para quê |
 |---|---|---|
 | Configuração da conta (`aws_lakeformation_data_lake_settings`) | `infra/bootstrap/governance.tf` | A role de deploy é administradora do Lake Formation; databases e tabelas novos recebem `IAM_ALLOWED_PRINCIPALS` com `ALL`. Única por conta |
-| Registro de `warehouse/` em modo híbrido (`hybrid_access_enabled = true`) | `infra/pipeline/governance.tf` (`aws_lakeformation_resource.warehouse`) | Local de dados governado |
-| Role `saldo-contrato-<ambiente>-lake-formation` | `infra/pipeline/governance.tf` | Role própria com que o serviço acessa o warehouse e a chave. Recomendada para local cifrado com chave gerenciada pelo cliente |
-| Permissão `DATA_LOCATION_ACCESS` para as roles que gravam | `infra/pipeline/governance.tf` (`local_de_dados`) | Num local registrado, criar tabela passa pelo Lake Formation mesmo no modo híbrido. A role de consumo não recebe |
+| Registro do bucket de cada camada (bronze, silver, gold e controle) em modo híbrido (`hybrid_access_enabled = true`) | `infra/pipeline/governance.tf` (`aws_lakeformation_resource.camada`) | Quatro locais de dados governados, um por bucket de camada |
+| Role `saldo-contrato-<ambiente>-lake-formation` | `infra/pipeline/governance.tf` | Role própria com que o serviço acessa os buckets das camadas e a chave; a mesma nos quatro locais. Recomendada para local cifrado com chave gerenciada pelo cliente |
+| Permissão `DATA_LOCATION_ACCESS` para as roles que gravam | `infra/pipeline/governance.tf` (`local_de_dados`) | Num local registrado, criar tabela passa pelo Lake Formation mesmo no modo híbrido. A permissão é dada por role e por camada em que ela grava, e não uma por role sobre todas as camadas: sete concessões (bronze-bronze, bronze-controle, silver-silver, silver-controle, gold-gold, gold-controle e qualidade-controle). A role de consumo não recebe |
 | LF-Tags `camada`, `dominio`, `classificacao` | `infra/pipeline/governance.tf` | `camada`: bronze, silver, gold, controle. `dominio`: financas_contabilidade. `classificacao`: confidencial, pessoal |
 | Etiquetas nos databases | `infra/pipeline/governance.tf` | Cada database leva camada, domínio e `classificacao = confidencial`; tabelas e colunas herdam |
 | Roles `saldo-contrato-<ambiente>-leitor-contabilidade` e `-leitor-auditoria` | `infra/pipeline/governance.tf` | Perfis de leitura. Assumidas por identidades da própria conta com permissão de IAM para isso e, com `habilitar_redshift`, pelo Redshift de consumo |
@@ -35,7 +35,7 @@ Perfis de leitura:
 
 Duas etapas, porque as tabelas são criadas pelos jobs e não pelo Terraform:
 
-1. Primeiro `apply`: registro do local, etiquetas, databases etiquetados, perfis e concessões.
+1. Primeiro `apply`: registro dos locais, etiquetas, databases etiquetados, perfis e concessões.
 2. Depois do primeiro fechamento, com `tabelas_criadas = true`: etiqueta `pessoal` nas colunas (o perfil de contabilidade deixa de enxergá-las) e otimizador de tabelas ([glue-data-catalog.md](glue-data-catalog.md)).
 
 Limite conhecido: um administrador do Lake Formation pode conceder a si mesmo a leitura de qualquer tabela. A barreira é quem faz o merge que promove para produção, com o plano à vista.
@@ -62,8 +62,8 @@ Se o deploy falhar com `ConcurrentModificationException` ou `Database ... not fo
 | Item | Situação |
 |---|---|
 | Configuração da conta (administrador, `IAMAllowedPrincipals`) | Aplicada à mão nas duas contas, com a base |
-| Registro do warehouse, etiquetas, perfis, concessões e inclusões | Aplicados em homologação e em produção pela esteira |
-| Jobs gravando em local registrado (permissão de local de dados) | Exercitado em homologação: os jobs criaram e gravaram as tabelas |
+| Registro do warehouse, etiquetas, perfis, concessões e inclusões | Aplicados em homologação e em produção pela esteira no desenho anterior: um local registrado (`warehouse/` do bucket único) e uma permissão de local por role. Os quatro locais (um por bucket de camada) e as sete permissões de local: no código; aplicação nas contas pendente |
+| Jobs gravando em local registrado (permissão de local de dados) | Exercitado em homologação: os jobs criaram e gravaram as tabelas. As execuções citadas foram feitas no bucket único de dados (pastas `landing/` e `warehouse/`), que é o que continua nas contas; um bucket por camada está no código, com a aplicação nas contas pendente |
 | Aplicação em série por causa das inclusões simultâneas | Comportamento visto no deploy; a esteira usa `-parallelism=1` |
 | Leitura por um perfil governado | **Exercitada em homologação** pelo Redshift Serverless de consumo, com o perfil `contabilidade`: o saldo por contrato do dia 2026-12-10, com junção no controle, devolveu 27.847.441 contratos, o mesmo número do log do job da gold. Em produção não há Redshift nem tabela |
 | Perfil `auditoria` | **Nunca usado.** O Redshift não lê tipos complexos em tabelas V3, então a quarentena da silver (coluna `motivos_rejeicao`, uma lista) não é consultável por ele; Spark com controle de acesso fino do Lake Formation não foi testado. O motor atual do Athena não lê V3 |

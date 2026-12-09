@@ -13,7 +13,7 @@ DIA    ?=
 
 .DEFAULT_GOAL := build
 COSIF  ?= $(DADOS)/cosif_dominio.csv
-.PHONY: build smoke test lint shell clean bronze bronze-todos silver silver-todos gold gold-todos qualidade dia demo sql quarentena tf-fmt tf-validate tf-test dag-test segredos checkov seguranca verificar airflow-local airflow-local-senha airflow-local-parar
+.PHONY: build smoke test lint shell clean bronze bronze-todos silver silver-todos gold gold-todos qualidade dia demo sql quarentena tf-fmt tf-validate tf-test dag-test segredos checkov seguranca verificar airflow-local airflow-local-senha airflow-local-parar ambiente ambiente-plano
 
 bronze: ## Ingestão de um dia na bronze: make bronze DIA=2026-08-20
 	@$(RODAR) python jobs/bronze_job.py --dt_processamento "$(DIA)" --caminho_origem $(ORIGEM)
@@ -126,6 +126,17 @@ verificar: ## Tudo o que o CI roda, na mesma ordem: rodar antes de cada push
 
 # Só monta ~/.aws se existir (o Docker criaria a pasta se ela não existisse).
 PASTA_AWS := $(if $(wildcard $(HOME)/.aws),$(HOME)/.aws,)
+
+# Um comando para a conta inteira: a base (infra/bootstrap) e o pipeline (infra/pipeline), com o
+# login da AWS da máquina. O script descobre a conta, o repositório e o que já existe nela.
+# PIPELINE=local (padrão) aplica o pipeline daqui; PIPELINE=esteira deixa para o GitHub Actions.
+AMBIENTE_ARGS = --ambiente "$(AMBIENTE)" --perfil "$(PERFIL)" --email "$(EMAIL)" --pipeline "$(or $(PIPELINE),local)" $(if $(ORCAMENTO),--orcamento "$(ORCAMENTO)")
+
+ambiente-plano: ## Mostra o que seria criado na conta, sem alterar nada: make ambiente-plano AMBIENTE=hml PERFIL=<perfil> EMAIL=<e-mail>
+	@scripts/aws/setup_environment.sh plano $(AMBIENTE_ARGS)
+
+ambiente: ## Cria ou atualiza o ambiente inteiro na conta: make ambiente AMBIENTE=hml PERFIL=<perfil> EMAIL=<e-mail> [PIPELINE=esteira]
+	@scripts/aws/setup_environment.sh aplicar $(AMBIENTE_ARGS)
 
 airflow-local: ## Airflow local com a DAG do MWAA: make airflow-local AMBIENTE=hml PERFIL=<perfil da AWS> [PORTA=8089]
 	AMBIENTE=$(or $(AMBIENTE),hml) PERFIL=$(or $(PERFIL),default) PORTA=$(or $(PORTA),8089) $(if $(PASTA_AWS),PASTA_AWS=$(PASTA_AWS)) $(COMPOSE) up -d airflow

@@ -9,6 +9,9 @@ metastore_db/
 derby.log
 *.zip
 
+# Pasta de trabalho do comando que cria o ambiente (make ambiente): estado local e planos
+.ambientes/
+
 # Enunciado e dados do desafio ficam fora do controle de versão
 data-engineer-senior-aws/
 

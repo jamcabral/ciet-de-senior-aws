@@ -70,7 +70,7 @@ data "aws_iam_policy_document" "deploy_seguranca" {
     ]
     resources = ["${local.arn}:macie2:${local.regiao_conta}:classification-job/*"]
   }
-  # Concessão (grant) para o Macie descriptografar o bucket de dados. A condição prende a
+  # Concessão (grant) para o Macie descriptografar os buckets de dados. A condição prende a
   # concessão a quem a recebe (a role do Macie) e ao que ela libera (só Decrypt): a role de
   # deploy não consegue usar esta permissão para dar a chave a outra identidade.
   statement {

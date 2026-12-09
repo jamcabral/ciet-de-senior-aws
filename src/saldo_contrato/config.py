@@ -28,7 +28,7 @@ def criar_spark(nome_app: str, ambiente: str, warehouse: str) -> SparkSession:
     if ambiente not in AMBIENTES:
         raise ValueError(f"Ambiente inválido: {ambiente!r} (use 'local' ou 'aws').")
     if not (warehouse or "").strip():
-        raise ValueError("Informe o warehouse (pasta local ou s3://bucket/prefixo) das tabelas Iceberg.")
+        raise ValueError("Informe o warehouse (pasta local ou s3://bucket) padrão das tabelas Iceberg.")
 
     prefixo = f"spark.sql.catalog.{CATALOGO}"
     construtor = (

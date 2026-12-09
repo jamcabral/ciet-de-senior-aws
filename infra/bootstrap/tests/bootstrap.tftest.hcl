@@ -97,20 +97,47 @@ run "role_de_producao" {
     error_message = "A role de deploy de prd deve ter o acesso ao dado negado."
   }
 
+  # A negação cobre o conteúdo dos cinco buckets de dados (o landing e os das camadas), e só eles.
+  assert {
+    condition = sort(one([
+      for s in jsondecode(data.aws_iam_policy_document.deploy_infra.json).Statement : s.Resource
+      if s.Sid == "SemAcessoAoDadoDeProducao"
+    ])) == sort([for n in ["landing", "bronze", "silver", "gold", "controle"] : "arn:aws:s3:::saldo-contrato-prd-${n}-111122223333/*"])
+    error_message = "Em prd, a role de deploy não lê, grava nem apaga o conteúdo de nenhum dos cinco buckets de dados."
+  }
+
+  # O limite de permissões das roles do pipeline alcança os seis buckets do pipeline, e só eles.
+  assert {
+    condition = sort(one([
+      for s in jsondecode(data.aws_iam_policy_document.limite.json).Statement : s.Resource
+      if s.Sid == "DadosEArtefatosDoPipeline"
+      ])) == sort(flatten([for n in ["landing", "bronze", "silver", "gold", "controle", "artefatos"] :
+    ["arn:aws:s3:::saldo-contrato-prd-${n}-111122223333", "arn:aws:s3:::saldo-contrato-prd-${n}-111122223333/*"]]))
+    error_message = "O limite de permissões cobre os buckets das camadas e o de artefatos, pelo nome."
+  }
+
   assert {
     condition     = jsondecode(data.aws_iam_policy_document.confianca_github.json).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:ref"] == "refs/heads/main"
     error_message = "A role de prd só aceita a branch main."
   }
 
   # O estado desta base fica fora do alcance da role de deploy. Todo recurso de S3 que aparece
-  # num statement Allow tem de estar nesta lista fechada: os dois buckets do pipeline, as duas
+  # num statement Allow tem de estar nesta lista fechada: os buckets do pipeline, as duas
   # chaves do estado do módulo principal e o próprio bucket do estado (só para listar).
   assert {
     condition = alltrue(flatten([
       for s in jsondecode(data.aws_iam_policy_document.deploy_infra.json).Statement : [
         for recurso in flatten([s.Resource]) : contains([
-          "arn:aws:s3:::saldo-contrato-prd-dados-111122223333",
-          "arn:aws:s3:::saldo-contrato-prd-dados-111122223333/*",
+          "arn:aws:s3:::saldo-contrato-prd-landing-111122223333",
+          "arn:aws:s3:::saldo-contrato-prd-landing-111122223333/*",
+          "arn:aws:s3:::saldo-contrato-prd-bronze-111122223333",
+          "arn:aws:s3:::saldo-contrato-prd-bronze-111122223333/*",
+          "arn:aws:s3:::saldo-contrato-prd-silver-111122223333",
+          "arn:aws:s3:::saldo-contrato-prd-silver-111122223333/*",
+          "arn:aws:s3:::saldo-contrato-prd-gold-111122223333",
+          "arn:aws:s3:::saldo-contrato-prd-gold-111122223333/*",
+          "arn:aws:s3:::saldo-contrato-prd-controle-111122223333",
+          "arn:aws:s3:::saldo-contrato-prd-controle-111122223333/*",
           "arn:aws:s3:::saldo-contrato-prd-artefatos-111122223333",
           "arn:aws:s3:::saldo-contrato-prd-artefatos-111122223333/*",
           "arn:aws:s3:::saldo-contrato-prd-tfstate-111122223333",
@@ -151,8 +178,8 @@ run "role_de_producao" {
     condition = join(" ", sort(one([
       for s in jsondecode(data.aws_iam_policy_document.deploy_infra.json).Statement : s.Resource
       if s.Sid == "BucketsDoPipeline"
-    ]))) == "arn:aws:s3:::saldo-contrato-prd-artefatos-111122223333 arn:aws:s3:::saldo-contrato-prd-artefatos-111122223333/* arn:aws:s3:::saldo-contrato-prd-dados-111122223333 arn:aws:s3:::saldo-contrato-prd-dados-111122223333/*"
-    error_message = "A role de deploy só administra os buckets de dados e de artefatos."
+    ]))) == "arn:aws:s3:::saldo-contrato-prd-artefatos-111122223333 arn:aws:s3:::saldo-contrato-prd-artefatos-111122223333/* arn:aws:s3:::saldo-contrato-prd-bronze-111122223333 arn:aws:s3:::saldo-contrato-prd-bronze-111122223333/* arn:aws:s3:::saldo-contrato-prd-controle-111122223333 arn:aws:s3:::saldo-contrato-prd-controle-111122223333/* arn:aws:s3:::saldo-contrato-prd-gold-111122223333 arn:aws:s3:::saldo-contrato-prd-gold-111122223333/* arn:aws:s3:::saldo-contrato-prd-landing-111122223333 arn:aws:s3:::saldo-contrato-prd-landing-111122223333/* arn:aws:s3:::saldo-contrato-prd-silver-111122223333 arn:aws:s3:::saldo-contrato-prd-silver-111122223333/*"
+    error_message = "A role de deploy só administra os buckets das camadas (landing, bronze, silver, gold e controle) e o de artefatos."
   }
 
   # A role de deploy só cria ou altera role que leve o limite de permissões, e não pode retirá-lo.

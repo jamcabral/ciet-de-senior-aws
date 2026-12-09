@@ -4,9 +4,9 @@ Conferência manual: a esteira de deploy não chama este script (ela só implant
 três dias da amostra rodando nos jobs Glue, com os números conferidos, roda à mão.
 
 Passos:
-1. Limpa o que a validação anterior deixou: tabelas das quatro camadas no catálogo e a pasta
-   do warehouse. (A expiração de 7 dias do S3 apaga arquivos, não a tabela no catálogo; uma
-   tabela sem arquivos deixaria de abrir.) A limpeza é pela API do Glue e do S3, e não por
+1. Limpa o que a validação anterior deixou: tabelas das quatro camadas no catálogo e os
+   arquivos do bucket de cada camada. (A expiração de 7 dias do S3 apaga arquivos, não a tabela
+   no catálogo; uma tabela sem arquivos deixaria de abrir.) A limpeza é pela API do Glue e do S3, e não por
    DROP TABLE ... PURGE, porque aqui não há Spark e as roles dos jobs não podem apagar tabela.
    No bucket versionado, apagar só marca o arquivo como excluído; quem apaga de vez é a
    expiração do bucket.
@@ -24,7 +24,7 @@ Passos:
 
 Qualquer diferença encerra com código 1.
 
-Uso: python scripts/aws/validate_hml.py --prefixo saldo-contrato-hml --bucket <bucket de dados>
+Uso: python scripts/aws/validate_hml.py --prefixo saldo-contrato-hml --bucket <bucket do landing>
 As credenciais vêm do ambiente (perfil da conta de homologação). Precisa do boto3.
 """
 
@@ -35,6 +35,7 @@ import time
 from pathlib import Path
 
 CAMADAS = ("bronze", "silver", "gold", "controle")
+LANDING = "landing"
 ETAPAS = ("bronze", "silver", "gold")
 # Tabelas publicadas cuja linhagem é conferida ao fim (database, tabela).
 TABELAS_COM_LINHAGEM = (("silver", "lancamento"), ("gold", "saldo_contrato_diario"))
@@ -46,20 +47,27 @@ class ErroDeValidacao(Exception):
     """A homologação não reproduziu o esperado."""
 
 
-def limpar(glue, s3, bucket: str) -> None:
-    """Apaga as tabelas das quatro camadas no catálogo e os arquivos do warehouse."""
+def bucket_da_camada(bucket_do_landing: str, camada: str) -> str:
+    """Cada camada tem o seu bucket, com o mesmo nome do landing e a camada no lugar de "landing"."""
+    return bucket_do_landing.replace(f"-{LANDING}-", f"-{camada}-", 1)
+
+
+def limpar(glue, s3, bucket_do_landing: str) -> None:
+    """Apaga as tabelas das quatro camadas no catálogo e os arquivos do bucket de cada uma.
+    O landing não é tocado."""
     for camada in CAMADAS:
         for pagina in glue.get_paginator("get_tables").paginate(DatabaseName=camada):
             for tabela in pagina["TableList"]:
                 glue.delete_table(DatabaseName=camada, Name=tabela["Name"])
-    for pagina in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix="warehouse/"):
-        chaves = [{"Key": objeto["Key"]} for objeto in pagina.get("Contents", [])]
-        if chaves:  # cada página tem até 1.000 objetos, o limite de delete_objects
-            resposta = s3.delete_objects(Bucket=bucket, Delete={"Objects": chaves, "Quiet": True})
-            if resposta.get("Errors"):  # no modo "Quiet" a resposta só traz o que falhou
-                raise ErroDeValidacao(
-                    f"Limpeza do warehouse: {len(resposta['Errors'])} arquivo(s) não apagado(s)."
-                )
+        bucket = bucket_da_camada(bucket_do_landing, camada)
+        for pagina in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
+            chaves = [{"Key": objeto["Key"]} for objeto in pagina.get("Contents", [])]
+            if chaves:  # cada página tem até 1.000 objetos, o limite de delete_objects
+                resposta = s3.delete_objects(Bucket=bucket, Delete={"Objects": chaves, "Quiet": True})
+                if resposta.get("Errors"):  # no modo "Quiet" a resposta só traz o que falhou
+                    raise ErroDeValidacao(
+                        f"Limpeza da camada {camada}: {len(resposta['Errors'])} arquivo(s) não apagado(s)."
+                    )
 
 
 def _esperar(consultar, limite_s: int, intervalo_s: int, dormir):
@@ -211,7 +219,7 @@ def validar(
     glue.get_job(JobName=f"{prefixo}-bronze")
     s3.head_bucket(Bucket=bucket)
 
-    registrar("Limpando o catálogo e o warehouse de homologação")
+    registrar("Limpando o catálogo e os buckets das camadas de homologação")
     limpar(glue, s3, bucket)
 
     # Cada job de camada (que já termina no portão de qualidade, como na máquina de estados e na
@@ -266,13 +274,13 @@ def recusar(prefixo: str, bucket: str, conta: str | None = None) -> str | None:
     """Motivo para não rodar, ou None. A limpeza apaga tabelas e arquivos: só vale para homologação.
 
     Os databases (bronze, silver, gold, controle) não levam o ambiente no nome; o que separa
-    homologação de produção é a conta. Por isso não basta o prefixo: o bucket tem de ser o de
-    dados de homologação e a conta das credenciais tem de ser a do bucket.
+    homologação de produção é a conta. Por isso não basta o prefixo: o bucket tem de ser o do
+    landing de homologação e a conta das credenciais tem de ser a do bucket.
     """
     if not prefixo.endswith("-hml"):
         return f"o prefixo {prefixo!r} não é de homologação."
-    if not bucket.startswith(f"{prefixo}-dados-"):
-        return f"o bucket {bucket!r} não é o bucket de dados de {prefixo}."
+    if not bucket.startswith(f"{prefixo}-{LANDING}-"):
+        return f"o bucket {bucket!r} não é o do landing de {prefixo}."
     if conta is not None and not bucket.endswith(f"-{conta}"):
         return f"as credenciais são da conta {conta}, e o bucket {bucket!r} é de outra conta."
     return None
@@ -283,7 +291,7 @@ def main() -> int:
     argumentos.add_argument(
         "--prefixo", required=True, help="Prefixo dos recursos, por exemplo saldo-contrato-hml"
     )
-    argumentos.add_argument("--bucket", required=True, help="Bucket de dados de homologação")
+    argumentos.add_argument("--bucket", required=True, help="Bucket do landing de homologação")
     p = argumentos.parse_args()
     motivo = recusar(p.prefixo, p.bucket)
     if motivo:

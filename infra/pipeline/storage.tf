@@ -41,9 +41,33 @@ data "aws_iam_policy_document" "chave" {
   }
 }
 
-# Um bucket de dados (landing + warehouse Iceberg) e um de artefatos (scripts e pacote Python).
-resource "aws_s3_bucket" "dados" {
-  bucket = "${local.prefixo}-dados-${local.conta}"
+# Um bucket por camada do lakehouse: landing (o arquivo como chegou), bronze, silver e gold (as
+# tabelas Iceberg de cada camada) e controle (a tabela de etapas concluídas, que todos os jobs
+# gravam e que não é camada de dado). Mais o de artefatos (scripts e pacote Python).
+# Com um bucket por camada, o acesso de cada role, o ciclo de vida e a auditoria são definidos
+# por bucket, e não por pasta: a role do job da bronze, por exemplo, não alcança o bucket da gold.
+# É a divisão que a AWS recomenda para data lake (whitepaper "Storage Best Practices for Data and Analytics Applications",
+# seção "Data lake foundation": buckets distintos para o dado bruto, o transformado e o curado).
+resource "aws_s3_bucket" "landing" {
+  bucket = local.nomes_dos_buckets["landing"]
+}
+
+# Um recurso por bucket de camada, escrito por extenso (e não com for_each): fica explícito no
+# código e no plano, e a análise estática (Checkov) consegue ligar cada bucket às proteções dele.
+resource "aws_s3_bucket" "bronze" {
+  bucket = local.nomes_dos_buckets["bronze"]
+}
+
+resource "aws_s3_bucket" "silver" {
+  bucket = local.nomes_dos_buckets["silver"]
+}
+
+resource "aws_s3_bucket" "gold" {
+  bucket = local.nomes_dos_buckets["gold"]
+}
+
+resource "aws_s3_bucket" "controle" {
+  bucket = local.nomes_dos_buckets["controle"]
 }
 
 resource "aws_s3_bucket" "artefatos" {
@@ -51,7 +75,23 @@ resource "aws_s3_bucket" "artefatos" {
 }
 
 locals {
-  buckets = { dados = aws_s3_bucket.dados, artefatos = aws_s3_bucket.artefatos }
+  # O bucket de cada camada, pela mesma chave do database do catálogo.
+  bucket_da_camada = {
+    bronze   = aws_s3_bucket.bronze
+    silver   = aws_s3_bucket.silver
+    gold     = aws_s3_bucket.gold
+    controle = aws_s3_bucket.controle
+  }
+  # Todos os buckets do pipeline: recebem bloqueio de acesso público, criptografia com a chave
+  # do domínio, versionamento e política que exige TLS.
+  buckets = {
+    landing   = aws_s3_bucket.landing
+    bronze    = aws_s3_bucket.bronze
+    silver    = aws_s3_bucket.silver
+    gold      = aws_s3_bucket.gold
+    controle  = aws_s3_bucket.controle
+    artefatos = aws_s3_bucket.artefatos
+  }
 }
 
 resource "aws_s3_bucket_public_access_block" "todos" {
@@ -117,12 +157,9 @@ resource "aws_s3_bucket_policy" "somente_tls" {
 # Consequência: reprocessar um dia cujo arquivo já foi arquivado exige restaurá-lo antes (horas);
 # está no runbook. O arquivo é apagado aos 15 anos (5 + 10 do enunciado).
 resource "aws_s3_bucket_intelligent_tiering_configuration" "landing" {
-  bucket = aws_s3_bucket.dados.id
+  bucket = aws_s3_bucket.landing.id
   name   = "landing-arquiva-o-que-nao-e-lido"
 
-  filter {
-    prefix = "landing/"
-  }
   tiering {
     access_tier = "ARCHIVE_ACCESS"
     days        = var.landing_dias_ate_arquivar
@@ -133,17 +170,15 @@ resource "aws_s3_bucket_intelligent_tiering_configuration" "landing" {
   }
 }
 
-# Retenção do enunciado: 5 anos quente + 10 anos frio. O dado quente são as tabelas (warehouse);
-# o arquivo de origem fica 15 anos no landing, esfriando conforme deixa de ser lido.
-resource "aws_s3_bucket_lifecycle_configuration" "dados" {
-  bucket = aws_s3_bucket.dados.id
+# Retenção do enunciado: 5 anos quente + 10 anos frio. O dado quente são as tabelas (os buckets
+# das camadas); o arquivo de origem fica 15 anos no landing, esfriando conforme deixa de ser lido.
+resource "aws_s3_bucket_lifecycle_configuration" "landing" {
+  bucket = aws_s3_bucket.landing.id
 
   rule {
     id     = "landing-esfria-sem-acesso-e-expira-em-15-anos"
     status = "Enabled"
-    filter {
-      prefix = "landing/"
-    }
+    filter {} # o bucket inteiro
     transition {
       days          = 0
       storage_class = "INTELLIGENT_TIERING"
@@ -156,6 +191,13 @@ resource "aws_s3_bucket_lifecycle_configuration" "dados" {
       noncurrent_days = 30
     }
   }
+}
+
+# As tabelas Iceberg: a mesma regra em cada bucket de camada (bronze, silver, gold e controle).
+# "warehouse" é o nome do conjunto desses buckets nas variáveis e nas regras.
+resource "aws_s3_bucket_lifecycle_configuration" "camada" {
+  for_each = local.bucket_da_camada
+  bucket   = each.value.id
 
   # Warehouse Iceberg em produção (sem expiração): não se arquiva arquivo por arquivo (a tabela
   # deixaria de ser legível). Intelligent-Tiering move sozinho o que não é lido para camadas mais
@@ -165,9 +207,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "dados" {
     content {
       id     = "warehouse-intelligent-tiering"
       status = "Enabled"
-      filter {
-        prefix = "warehouse/"
-      }
+      filter {} # o bucket inteiro
       transition {
         days          = 0
         storage_class = "INTELLIGENT_TIERING"
@@ -198,9 +238,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "dados" {
     content {
       id     = "warehouse-expira"
       status = "Enabled"
-      filter {
-        prefix = "warehouse/"
-      }
+      filter {} # o bucket inteiro
       expiration {
         days = var.warehouse_expiracao_dias
       }
@@ -220,9 +258,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "dados" {
     content {
       id     = "warehouse-remove-marcador-de-exclusao"
       status = "Enabled"
-      filter {
-        prefix = "warehouse/"
-      }
+      filter {} # o bucket inteiro
       expiration {
         expired_object_delete_marker = true
       }
@@ -237,5 +273,6 @@ resource "aws_glue_catalog_database" "camada" {
   for_each     = toset(local.camadas)
   name         = each.key
   description  = "Camada ${each.key} do pipeline de saldo por contrato"
-  location_uri = "${local.warehouse}/${each.key}"
+  location_uri = local.local_da_camada[each.key]
+  depends_on   = [aws_s3_bucket.bronze, aws_s3_bucket.silver, aws_s3_bucket.gold, aws_s3_bucket.controle]
 }

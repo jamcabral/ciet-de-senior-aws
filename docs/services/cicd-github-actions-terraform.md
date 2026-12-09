@@ -38,7 +38,7 @@ O que o CI roda:
 
 | Job | Passos |
 |---|---|
-| `codigo` | `make build` (a mesma imagem usada localmente), `make lint` (ruff), `make test` (pytest com Spark 4.1.3 e Iceberg 1.11.0; a suíte tem 332 testes). Os testes que usam o arquivo real do desafio são pulados |
+| `codigo` | `make build` (a mesma imagem usada localmente), `make lint` (ruff), `make test` (pytest com Spark 4.1.3 e Iceberg 1.11.0; a suíte tem 333 testes). Os testes que usam o arquivo real do desafio são pulados |
 | `infraestrutura` | `terraform fmt -check -recursive`, `make tf-validate`, `make tf-test` |
 | `orquestracao` | `make dag-test`: importação da DAG, ordem das tarefas e parâmetros, na imagem do Airflow |
 | `seguranca` | `make segredos` (gitleaks no histórico inteiro; qualquer achado reprova) e `make checkov` (Checkov sobre `infra/`, com 14 verificações em lista de exceção em `.checkov.yaml`, cada uma com o motivo). Na máquina, `make seguranca` roda os dois e `make verificar` roda tudo o que o CI roda |
@@ -117,14 +117,14 @@ O caminho de uma mudança, do computador até produção, está em [`../../CONTR
 
 | Item | Situação |
 |---|---|
-| CI | Roda em pull request e dentro da esteira. Suíte com 332 testes; gitleaks e Checkov pelos alvos `make segredos` e `make checkov`, com as exceções em `.checkov.yaml` |
+| CI | Roda em pull request e dentro da esteira. Suíte com 333 testes; gitleaks e Checkov pelos alvos `make segredos` e `make checkov`, com as exceções em `.checkov.yaml` |
 | `make verificar` | Roda na máquina tudo o que o CI roda: lint, testes, formatação, validação e testes de plano do Terraform, DAG, gitleaks e Checkov |
 | Esteira ligada | `DEPLOY_ATIVO = true` |
 | Deploy em homologação | Executado pela esteira, por OIDC. O que está implantado é a ponta da branch `hml`, que inclui o Redshift de consumo, os esquemas externos criados no deploy e o ciclo de vida novo do landing |
 | Deploy em produção | Executado pela esteira em 2026-12-08: 104 recursos. Nenhum job de dados rodou lá |
 | Conferência de produção contra homologação | Exercitada: barrou uma promoção feita antes de o deploy de homologação terminar |
 | Produção em relação a homologação | **Atrás.** Produção está num commit anterior: sem o Redshift de consumo, sem as roles `consumo-job` e `estatisticas`, sem a regra de evento de qualidade reprovada no job, sem o conjunto de regras de alerta e com a regra antiga do landing (Deep Archive aos 5 anos) |
-| Base das contas | Aplicada à mão nas duas. A quinta política da role de deploy (`...-deploy-consumo`) e as correções recentes do limite de permissões (linhagem e estatísticas de coluna) só estão aplicadas em homologação. Como `envs/prd/terraform.tfvars` liga o Redshift, a base de produção tem de ser reaplicada antes da próxima promoção para a `main`: sem a quinta política, a role de deploy não tem permissão para criá-lo |
+| Base das contas | Aplicada à mão nas duas. A quinta política da role de deploy (`...-deploy-consumo`) e as correções recentes do limite de permissões (linhagem e estatísticas de coluna) só estão aplicadas em homologação. Como `envs/prd/terraform.tfvars` liga o Redshift, a base de produção tem de ser reaplicada antes da próxima promoção para a `main`: sem a quinta política, a role de deploy não tem permissão para criá-lo. A divisão em um bucket por camada também muda a base das duas contas (a lista de buckets da role de deploy e do limite de permissões): ela tem de ser reaplicada à mão antes do deploy desta versão, com o bucket antigo ainda na lista até a esteira apagá-lo |
 | Freio de gasto | Só validado e testado em plano; não aplicado |
 | Erros que os testes locais não pegaram | Um commit saiu com Terraform fora do formato (o CI confere a formatação); dois conjuntos de regras num mesmo pedido de avaliação e um analisador DQDL inválido só apareceram no serviço, na conta; um segundo limite de uso com desligamento no mesmo workgroup do Redshift foi recusado pelo serviço em homologação (o serviço aceita um) |
 | Roteiro de destruição (`terraform destroy` do pipeline e da base) | Escrito no runbook; **não executado** |

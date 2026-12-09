@@ -24,7 +24,7 @@ A regra de negócio, a idempotência (cada job substitui o dia inteiro num commi
 | `--job-bookmark-option job-bookmark-enable` | `jobs.tf` | Bookmarks ligados (ver abaixo) |
 | `--enable-spark-ui` e `--spark-event-logs-path` | `jobs.tf`, variável `registrar_eventos_spark` | Registro de eventos do Spark em `spark-logs/` no bucket de artefatos. Ligado em homologação, desligado por padrão |
 | `--enable-metrics`, `--enable-observability-metrics`, `--custom-logGroup-prefix` | `jobs.tf` | Métricas e logs: ver [cloudwatch.md](cloudwatch.md) |
-| Parâmetros por job | `jobs.tf` (`argumentos_comuns`, `argumentos_do_job`) | Todos: `--ambiente aws`, `--warehouse`, `--prefixo_regras` (nome sob o qual o portão publica o resultado). bronze: `--caminho_origem`, `--formato_origem` (`csv` por padrão nos dois ambientes), `--limite_rejeitadas`; silver: `--caminho_cosif`, `--limite_quarentena`, `--baldes_de_id`; qualidade: `--role_qualidade`, `--workers_avaliacao`, `--motor_qualidade`. `--dt_processamento` é passado a cada execução (e `--camada`, no job de reavaliação) |
+| Parâmetros por job | `jobs.tf` (`argumentos_comuns`, `argumentos_do_job`) | Todos: `--ambiente aws`, `--warehouse` (o local padrão que o catálogo Iceberg do Glue exige: aponta para o bucket de controle e só valeria para um database sem local próprio, o que não existe; `versions.tf`, `local.warehouse`), `--prefixo_regras` (nome sob o qual o portão publica o resultado). bronze: `--caminho_origem`, `--formato_origem` (`csv` por padrão nos dois ambientes), `--limite_rejeitadas`; silver: `--caminho_cosif`, `--limite_quarentena`, `--baldes_de_id`; qualidade: `--role_qualidade`, `--workers_avaliacao`, `--motor_qualidade`. `--dt_processamento` é passado a cada execução (e `--camada`, no job de reavaliação) |
 | `spark.sql.shuffle.partitions`, alvo de 128 MB por partição no AQE | `jobs.tf` | O AQE só junta partições; o valor por job tem de comportar o volume |
 | Tabela de sistema `job_runs` | `infra/bootstrap/README.md` (passo 7, comando manual, uma vez por conta) | Histórico das execuções consultável por SQL |
 
@@ -97,7 +97,7 @@ Antes de redisparar um job que falhou, confira se a nova tentativa do Glue ainda
 
 ## Situação
 
-Executado em homologação, no Glue 6.1, com dados fictícios (`scripts/generate_synthetic_data.py`). Dias fechados: 2026-12-07 a 2026-12-11. Da quarta linha em diante, o desenho é o atual (três jobs com o portão dentro), em FLEX, com teto de 4 workers G.1X.
+Executado em homologação, no Glue 6.1, com dados fictícios (`scripts/generate_synthetic_data.py`). Dias fechados: 2026-12-07 a 2026-12-12. Da quarta linha em diante, o desenho é o atual (três jobs com o portão dentro), em FLEX, com teto de 4 workers G.1X. As execuções citadas foram feitas no bucket único de dados (pastas `landing/` e `warehouse/`), que é o que continua nas contas; um bucket por camada está no código, com a aplicação nas contas pendente.
 
 | Execução | Resultado medido |
 |---|---|
@@ -109,6 +109,7 @@ Executado em homologação, no Glue 6.1, com dados fictícios (`scripts/generate
 | 32 milhões (dia 2026-12-09, reprocesso de um dia já fechado), depois da correção | Execução em cerca de 29 min (26 min somando os três jobs). bronze 209 s / 661 DPU-s (portão: 43 s); silver 695 s / 2.214 (portão: 204 s); gold 654 s / 2.172 (portão: 267 s). Total 5.047 DPU-s (US$ 0,44 em FLEX). Regras aprovadas: 6, 15 e 12. Mesmos números da primeira execução |
 | 200 mil linhas, origem em Parquet particionado (dia 2026-12-10) | Dia fechado. bronze 157 s / 230 DPU-s; silver 227 s / 509; gold 616 s / 2.172 |
 | 200 mil linhas, CSV, disparado pela DAG no Airflow local (dia 2026-12-11) | Dia fechado em 14 min 28 s. bronze 121 s / 262 DPU-s; silver 159 s / 322; gold 525 s / 1.663. Total 2.247 DPU-s |
+| 200 mil linhas, CSV, pela máquina de estados, com a conferência de cabeçalho pelo critério do Spark (dia 2026-12-12) | Dia fechado; execução em 20 min 43 s (15 min somando os três jobs). bronze 132 s / 317 DPU-s; silver 202 s / 469; gold 563 s / 1.931. Total 2.717 DPU-s. 200.000 lidas, 184.436 válidas, 15.564 em quarentena. Regras aprovadas: 6, 15 e 12 |
 
 O que essas execuções confirmaram:
 

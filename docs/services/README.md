@@ -6,12 +6,12 @@ Contexto comum a todos:
 
 - Duas contas AWS, uma por ambiente (`hml` e `prd`), em `sa-east-1`. Os recursos levam o prefixo `saldo-contrato-<ambiente>`.
 - Toda a infraestrutura é Terraform: `infra/pipeline` (aplicado pela esteira), `infra/bootstrap` (uma vez por conta, à mão) e `infra/cost-guardrail` (conta de gerenciamento, não aplicado).
-- Homologação rodou o pipeline com dados fictícios (cinco dias fechados, até 32 milhões de linhas num dia). Produção está implantada num commit anterior ao de homologação (sem o Redshift de consumo, entre outras diferenças) e nenhum job rodou lá.
+- Homologação rodou o pipeline com dados fictícios (seis dias fechados, até 32 milhões de linhas num dia). Produção está implantada num commit anterior ao de homologação (sem o Redshift de consumo, entre outras diferenças) e nenhum job rodou lá.
 - Nos comandos, `<ambiente>` é `hml` ou `prd`, `<conta>` é o ID da conta e `<perfil>` é o perfil da AWS CLI com acesso a ela.
 
 | Serviço | Responsabilidade neste projeto | Arquivo |
 |---|---|---|
-| Amazon S3 | Guarda o arquivo de origem (landing), as tabelas Iceberg (warehouse), o código dos jobs e o estado do Terraform | [s3.md](s3.md) |
+| Amazon S3 | Guarda, com um bucket por camada, o arquivo de origem (landing) e as tabelas Iceberg (bronze, silver, gold e controle); mais o código dos jobs e o estado do Terraform | [s3.md](s3.md) |
 | AWS Glue (jobs) | Executa os três jobs PySpark do dia (bronze, silver, gold) e o job de reavaliação de qualidade | [glue-jobs.md](glue-jobs.md) |
 | AWS Glue Data Catalog | Registra databases e tabelas Iceberg V3, com descrições, linhagem, estatísticas de coluna e manutenção das tabelas | [glue-data-catalog.md](glue-data-catalog.md) |
 | AWS Glue Data Quality | Avalia o dia gravado em cada camada com regras DQDL; é o portão que libera a camada seguinte e fecha o dia | [glue-data-quality.md](glue-data-quality.md) |
@@ -23,7 +23,7 @@ Contexto comum a todos:
 | AWS IAM, OIDC e AWS KMS | Uma role por job, limite de permissões, role de deploy assumida pelo GitHub sem chave (cinco políticas gerenciadas), chave de criptografia do domínio | [iam-oidc-kms.md](iam-oidc-kms.md) |
 | AWS Budgets e AWS Organizations | Uma conta por ambiente, alerta de orçamento por conta e freio de gasto (escrito, não aplicado) | [budgets-organizations.md](budgets-organizations.md) |
 | Consumo: Glue (notebook), Amazon Redshift, Amazon Athena | Como o dado fechado é lido: Redshift Serverless (criado e exercitado em homologação), notebook Spark (escrito, nunca executado) e por que o Athena não é usado | [consumo-redshift-athena.md](consumo-redshift-athena.md) |
-| GitHub Actions e Terraform (CI/CD) | Testa o código (332 testes, Terraform, DAG, gitleaks e Checkov) e implanta a infraestrutura, uma branch por ambiente; o AWS CloudFormation não é usado | [cicd-github-actions-terraform.md](cicd-github-actions-terraform.md) |
+| GitHub Actions e Terraform (CI/CD) | Testa o código (333 testes, Terraform, DAG, gitleaks e Checkov) e implanta a infraestrutura, uma branch por ambiente; o AWS CloudFormation não é usado | [cicd-github-actions-terraform.md](cicd-github-actions-terraform.md) |
 
 Serviços que estão no Terraform e desligados por variável, por custo (Amazon Macie, trilha de eventos de dados do AWS CloudTrail, Amazon GuardDuty): ver `infra/pipeline/security.tf` e a seção de segurança de [`../architecture.md`](../architecture.md). Não têm arquivo próprio porque nunca foram ligados.
 

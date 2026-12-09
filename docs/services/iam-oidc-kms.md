@@ -2,7 +2,7 @@
 
 ## Responsabilidade neste projeto
 
-O IAM define quem pode o quê. Há uma role por job, cada uma só com as camadas que lê e escreve; nenhum job apaga tabela. As demais roles são de serviço (avaliação de qualidade, orquestração, Lake Formation, estatísticas, otimizador) ou de leitura governada.
+O IAM define quem pode o quê. Há uma role por job, cada uma só com os buckets das camadas que lê e escreve; nenhum job apaga tabela. As demais roles são de serviço (avaliação de qualidade, orquestração, Lake Formation, estatísticas, otimizador) ou de leitura governada.
 
 A esteira entra em cada conta por OIDC: o GitHub Actions troca um token assinado por credenciais temporárias da role de deploy. Não existe chave de acesso guardada no GitHub nem no repositório. Toda role que a esteira cria leva um limite de permissões (*permissions boundary*) definido na base da conta; sem ele, a esteira poderia criar uma role com mais poder que o dela e assumi-la.
 
@@ -16,19 +16,19 @@ Todas levam o limite `saldo-contrato-<ambiente>-limite`. As de serviço só pode
 
 | Role | Onde está no código | Quem assume | O que pode |
 |---|---|---|---|
-| `saldo-contrato-<ambiente>-bronze-job` | `iam.tf` | Glue | Lê `landing/fin_contabilidade_saldo_contrato/`; escreve em `bronze` e `controle` |
-| `...-silver-job` | `iam.tf` | Glue | Lê `landing/cosif_dominio/` e `bronze`; escreve em `silver` e `controle` |
-| `...-gold-job` | `iam.tf` | Glue | Lê `silver`; escreve em `gold` e `controle` |
+| `saldo-contrato-<ambiente>-bronze-job` | `iam.tf` | Glue | Lê `fin_contabilidade_saldo_contrato/` no bucket do landing; escreve nos buckets `bronze` e `controle` |
+| `...-silver-job` | `iam.tf` | Glue | Lê `cosif_dominio/` no bucket do landing e o bucket `bronze`; escreve em `silver` e `controle` |
+| `...-gold-job` | `iam.tf` | Glue | Lê `silver`; escreve em `gold` e `controle`. Não alcança o landing |
 | `...-qualidade-job` | `iam.tf` | Glue | Lê as três camadas; escreve só em `controle`. É a única que pede avaliação ao Glue Data Quality e entrega a ele a role de avaliação (`iam:PassRole` restrito) |
 | `...-consumo-job` | `iam.tf` | Glue (sessão do notebook) | Só lê `silver`, `gold` e `controle`; grava o log da sessão |
 | `...-qualidade` | `observability.tf` | Glue Data Quality | Lê as regras e as três camadas, publica o resultado. Não grava em tabela |
 | `...-orquestracao` | `orchestration.tf` | Step Functions | Rodar, consultar e parar os jobs do pipeline |
-| `...-lake-formation` | `governance.tf` | Lake Formation | Acesso ao `warehouse/` e à chave, para o local registrado |
+| `...-lake-formation` | `governance.tf` | Lake Formation | Acesso aos buckets das quatro camadas (bronze, silver, gold e controle) e à chave, para os locais registrados |
 | `...-leitor-contabilidade`, `...-leitor-auditoria` | `governance.tf` | Identidades da própria conta e, com `habilitar_redshift`, o Redshift (as duas ficam associadas ao namespace de consumo; os esquemas externos usam a de contabilidade) | Ler o catálogo e pedir o dado ao Lake Formation; sem acesso direto ao S3 |
 | `...-estatisticas` | `governance.tf` | Glue | Ler `silver` e `gold` e gravar as estatísticas de coluna |
 | `...-otimizador` | `governance.tf` | Glue | Manutenção das tabelas. Só existe com `tabelas_criadas = true` |
 
-Comum às roles de job: ler os artefatos; `glue:GetDatabase` e `GetTable` nas camadas que usa; `CreateTable` e `UpdateTable` só nas que escreve; usar a chave do domínio; gravar nos grupos de log do pipeline; publicar métricas só nos namespaces `Glue` e `Glue Data Quality`; `glue:PostLineageEvent` (recurso `*`, a ação não aceita restrição) e `glue:PublishDataQuality`. A role de consumo não publica qualidade nem métricas de qualidade.
+Comum às roles de job: ler os artefatos; listar (`s3:ListBucket`) só os buckets que usa (o de artefatos, o do landing se lê dele e os das suas camadas): a role do job da bronze, por exemplo, não alcança o bucket da gold; `glue:GetDatabase` e `GetTable` nas camadas que usa; `CreateTable` e `UpdateTable` só nas que escreve; usar a chave do domínio; gravar nos grupos de log do pipeline; publicar métricas só nos namespaces `Glue` e `Glue Data Quality`; `glue:PostLineageEvent` (recurso `*`, a ação não aceita restrição) e `glue:PublishDataQuality`. A role de consumo não publica qualidade nem métricas de qualidade.
 
 Não há role do pipeline para entrar no Redshift de consumo: entra quem já tem `redshift-serverless:GetCredentials` no workgroup, com a própria identidade ([consumo-redshift-athena.md](consumo-redshift-athena.md)).
 
@@ -38,7 +38,7 @@ Não há role do pipeline para entrar no Redshift de consumo: entra quem já tem
 |---|---|---|
 | Provedor OIDC `token.actions.githubusercontent.com` | `oidc.tf` | Federação com o GitHub Actions; audiência `sts.amazonaws.com`. Um por conta (`criar_provedor_oidc`) |
 | Role `saldo-contrato-<ambiente>-deploy` | `oidc.tf` | Assumida pela esteira. A confiança exige as três condições: audiência, `sub` igual a `repo:<repositório>:environment:<ambiente>` e `ref` igual à branch do ambiente (`hml` em homologação, `main` em produção). Sessão de até 2 horas |
-| Política `...-deploy-infraestrutura` | `permissions.tf` | Estado do Terraform (só as duas chaves do módulo principal), os dois buckets do pipeline, chave KMS, catálogo, jobs e conjuntos de regras |
+| Política `...-deploy-infraestrutura` | `permissions.tf` | Estado do Terraform (só as duas chaves do módulo principal), os seis buckets do pipeline, pelo nome (os cinco de dados e o de artefatos), chave KMS, catálogo, jobs e conjuntos de regras |
 | Política `...-deploy-roles-logs-e-alertas` | `permissions.tf` | Roles com o prefixo do pipeline (criar só com o limite; entregar só ao Glue, ao Step Functions e ao Redshift), logs, máquina de estados, SNS, regras de evento, alarmes |
 | Política `...-deploy-governanca` | `governance.tf` | Lake Formation e otimizador de tabelas |
 | Política `...-deploy-seguranca-e-monitoramento` | `permissions_security.tf` | Painel, bucket de auditoria, trilha, Macie, GuardDuty |
@@ -53,13 +53,13 @@ O que a role de deploy **não** pode:
 - assumir as roles que cria;
 - alterar a si mesma, o limite ou qualquer política gerenciada;
 - rodar job ou apagar tabela, em nenhum ambiente (a esteira só implanta);
-- em produção, ler, gravar ou apagar diretamente o conteúdo do bucket de dados.
+- em produção, ler, gravar ou apagar diretamente o conteúdo dos cinco buckets de dados (landing, bronze, silver, gold e controle).
 
-O que o limite de permissões permite, no máximo: os dois buckets do pipeline e as bibliotecas do Glue; ler, criar e atualizar tabela (nada de apagar); ler regras e publicar qualidade; estatísticas de coluna; enviar linhagem; rodar e consultar jobs e avaliações; pedir dado ao Lake Formation; logs em `/aws-glue/*`; a chave e métricas; de IAM, só entregar a role de qualidade ao Glue.
+O que o limite de permissões permite, no máximo: os mesmos seis buckets do pipeline e as bibliotecas do Glue; ler, criar e atualizar tabela (nada de apagar); ler regras e publicar qualidade; estatísticas de coluna; enviar linhagem; rodar e consultar jobs e avaliações; pedir dado ao Lake Formation; logs em `/aws-glue/*`; a chave e métricas; de IAM, só entregar a role de qualidade ao Glue.
 
 Limites conhecidos:
 
-- As negações da role de deploy evitam acidente, não ataque: ela administra o bucket e o catálogo pelo Terraform e implanta o código dos jobs que leem o dado. O controle é quem faz o merge na `main`, com o plano à vista, e a conferência da esteira contra homologação.
+- As negações da role de deploy evitam acidente, não ataque: ela administra os buckets e o catálogo pelo Terraform e implanta o código dos jobs que leem o dado. O controle é quem faz o merge na `main`, com o plano à vista, e a conferência da esteira contra homologação.
 - A role de deploy é administradora do Lake Formation e poderia conceder a si mesma a leitura de qualquer tabela. Vale o mesmo controle.
 - As ações de KMS da role de deploy valem para qualquer chave da conta, porque criar chave não aceita restrição por nome. A conta é dedicada ao pipeline.
 - A role de deploy é superusuária do banco do Redshift de consumo, por ter criado o namespace. Não há senha de administrador; por esse caminho ela consegue consultar o que os esquemas externos expõem (a gold e o controle). Vale o mesmo controle.
@@ -120,7 +120,7 @@ Permissão nova em role: a menor possível, com o motivo no comentário, e teste
 | Base (provedor OIDC, role de deploy, cinco políticas, limite) | Aplicada à mão nas contas de homologação e de produção. A quinta política (`...-deploy-consumo`) e as correções recentes do limite (linhagem e estatísticas de coluna) só estão aplicadas em homologação |
 | Entrada por OIDC | Exercitada: a esteira implantou nas duas contas. A confiança usa a identificação imutável do repositório |
 | Roles do pipeline e chave KMS | Implantadas nas duas contas pela esteira. Produção está num commit anterior e ainda não tem as roles `consumo-job` e `estatisticas` |
-| Roles de job (bronze, silver, gold) e de orquestração | Exercitadas em homologação pelas execuções do pipeline, até 32 milhões de linhas num dia |
+| Roles de job (bronze, silver, gold) e de orquestração | Exercitadas em homologação pelas execuções do pipeline, até 32 milhões de linhas num dia. As execuções citadas foram feitas no bucket único de dados (pastas `landing/` e `warehouse/`), que é o que continua nas contas; um bucket por camada está no código, com a aplicação nas contas pendente |
 | Roles do job de reavaliação e da avaliação pelo serviço | Exercitadas em homologação nas primeiras medições, quando o portão ainda era um job separado |
 | Limite de permissões | Exercitado em homologação. Barrou a linhagem nas primeiras execuções (`glue:PostLineageEvent` estava com ARN no lugar de `*`); corrigido e reaplicado **em homologação**. Depois disso a linhagem declarada pelos jobs foi publicada |
 | Base de produção | **Atrás de homologação**: faltam a quinta política da role de deploy e as correções do limite (linhagem e estatísticas de coluna) |

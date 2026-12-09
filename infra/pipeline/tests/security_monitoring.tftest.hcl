@@ -121,8 +121,8 @@ run "ligado_cria_com_a_configuracao_certa" {
   }
 
   assert {
-    condition     = one(aws_macie2_classification_job.dados[0].s3_job_definition[0].bucket_definitions[0].buckets) == "saldo-contrato-hml-dados-111122223333" && aws_macie2_classification_job.dados[0].s3_job_definition[0].bucket_definitions[0].account_id == "111122223333"
-    error_message = "O job do Macie inspeciona só o bucket de dados."
+    condition     = aws_macie2_classification_job.dados[0].s3_job_definition[0].bucket_definitions[0].buckets == tolist([for n in ["bronze", "controle", "gold", "landing", "silver"] : "saldo-contrato-hml-${n}-111122223333"]) && aws_macie2_classification_job.dados[0].s3_job_definition[0].bucket_definitions[0].account_id == "111122223333"
+    error_message = "O job do Macie inspeciona só os buckets de dados: o landing e os das camadas."
   }
 
   assert {
@@ -141,7 +141,7 @@ run "ligado_cria_com_a_configuracao_certa" {
     error_message = "A trilha é só desta região e não registra serviços globais."
   }
 
-  # Um seletor só, com os três filtros: evento de dados, objeto do S3, dentro do bucket de dados.
+  # Um seletor só, com os três filtros: evento de dados, objeto do S3, dentro dos buckets de dados.
   assert {
     condition     = length(aws_cloudtrail.dados[0].advanced_event_selector) == 1
     error_message = "A trilha tem um único seletor."
@@ -154,9 +154,9 @@ run "ligado_cria_com_a_configuracao_certa" {
       } == {
       "eventCategory"  = "Data"
       "resources.type" = "AWS::S3::Object"
-      "resources.ARN"  = "arn:aws:s3:::saldo-contrato-hml-dados-111122223333/"
+      "resources.ARN"  = join(",", [for n in ["bronze", "controle", "gold", "landing", "silver"] : "arn:aws:s3:::saldo-contrato-hml-${n}-111122223333/"])
     }
-    error_message = "A trilha deve registrar só eventos de dados dos objetos do bucket de dados."
+    error_message = "A trilha deve registrar só eventos de dados dos objetos dos buckets de dados."
   }
 
   # --- Bucket de auditoria ---

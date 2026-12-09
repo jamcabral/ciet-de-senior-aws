@@ -34,7 +34,7 @@ run "producao" {
   assert {
     condition = (
       [for t in aws_s3_bucket_intelligent_tiering_configuration.landing.tiering : "${t.access_tier}=${t.days}"] == ["ARCHIVE_ACCESS=90", "DEEP_ARCHIVE_ACCESS=180"] &&
-      one([for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.expiration[0].days if r.id == "landing-esfria-sem-acesso-e-expira-em-15-anos"]) == 5475
+      one([for r in aws_s3_bucket_lifecycle_configuration.landing.rule : r.expiration[0].days if r.id == "landing-esfria-sem-acesso-e-expira-em-15-anos"]) == 5475
     )
     error_message = "O landing arquiva o que não é lido há 90 e 180 dias e expira em 15 anos."
   }
@@ -45,14 +45,15 @@ run "producao" {
   }
 
   assert {
-    condition = [for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.id] == [
-      "landing-esfria-sem-acesso-e-expira-em-15-anos", "warehouse-intelligent-tiering",
-    ]
-    error_message = "Em prd o warehouse não expira: só Intelligent-Tiering."
+    condition = (
+      toset(keys(aws_s3_bucket_lifecycle_configuration.camada)) == toset(["bronze", "silver", "gold", "controle"]) &&
+      alltrue([for c in aws_s3_bucket_lifecycle_configuration.camada : [for r in c.rule : r.id] == ["warehouse-intelligent-tiering"]])
+    )
+    error_message = "Em prd o warehouse (os buckets das camadas) não expira: só Intelligent-Tiering."
   }
 
   assert {
-    condition     = one([for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.expiration[0].expired_object_delete_marker if r.id == "warehouse-intelligent-tiering"]) == true
+    condition     = alltrue([for c in aws_s3_bucket_lifecycle_configuration.camada : one([for r in c.rule : r.expiration[0].expired_object_delete_marker if r.id == "warehouse-intelligent-tiering"]) == true])
     error_message = "Em prd a regra do warehouse só remove marcadores de exclusão órfãos (deixados pelos deletes do Iceberg)."
   }
 

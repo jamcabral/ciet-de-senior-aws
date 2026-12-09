@@ -1,16 +1,16 @@
-output "bucket_dados" {
-  description = "Bucket com landing/ e warehouse/."
-  value       = aws_s3_bucket.dados.bucket
+output "bucket_landing" {
+  description = "Bucket do landing: onde a origem entrega os arquivos."
+  value       = aws_s3_bucket.landing.bucket
+}
+
+output "buckets_das_camadas" {
+  description = "Bucket de cada camada (bronze, silver, gold e controle), com as tabelas Iceberg dela."
+  value       = { for camada, bucket in local.bucket_da_camada : camada => bucket.bucket }
 }
 
 output "bucket_artefatos" {
   description = "Bucket com os scripts dos jobs e o pacote Python."
   value       = aws_s3_bucket.artefatos.bucket
-}
-
-output "warehouse" {
-  description = "Local das tabelas Iceberg."
-  value       = local.warehouse
 }
 
 output "landing" {

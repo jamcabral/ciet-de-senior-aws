@@ -24,14 +24,15 @@ run "primeira_etapa" {
 
   # Modo híbrido, com role própria: os jobs seguem por IAM.
   assert {
-    condition     = aws_lakeformation_resource.warehouse[0].hybrid_access_enabled == true && aws_iam_role.lake_formation[0].name == "saldo-contrato-hml-lake-formation"
-    error_message = "O warehouse é registrado no Lake Formation em modo híbrido, com a role do pipeline."
+    condition     = toset(keys(aws_lakeformation_resource.camada)) == toset(["bronze", "silver", "gold", "controle"]) && alltrue([for r in aws_lakeformation_resource.camada : r.hybrid_access_enabled == true]) && aws_iam_role.lake_formation[0].name == "saldo-contrato-hml-lake-formation"
+    error_message = "O bucket de cada camada é registrado no Lake Formation em modo híbrido, com a role do pipeline."
   }
 
-  # Toda role de job recebe a permissão de local de dados (criar tabela passa pelo Lake Formation).
+  # Cada role de job recebe a permissão de local de dados (criar tabela passa pelo Lake Formation)
+  # só nos buckets das camadas em que grava: a sua camada e o controle.
   assert {
-    condition     = toset(keys(aws_lakeformation_permissions.local_de_dados)) == toset(["bronze", "silver", "gold", "qualidade"]) && alltrue([for p in aws_lakeformation_permissions.local_de_dados : p.permissions == toset(["DATA_LOCATION_ACCESS"])])
-    error_message = "As quatro roles de job precisam da permissão de local de dados, e só dela."
+    condition     = toset(keys(aws_lakeformation_permissions.local_de_dados)) == toset(["bronze-bronze", "bronze-controle", "silver-silver", "silver-controle", "gold-gold", "gold-controle", "qualidade-controle"]) && alltrue([for p in aws_lakeformation_permissions.local_de_dados : p.permissions == toset(["DATA_LOCATION_ACCESS"])])
+    error_message = "Cada role de job recebe a permissão de local de dados só na sua camada e no controle, e só ela."
   }
 
   assert {
@@ -109,7 +110,7 @@ run "desligado_nao_cria_nada_de_governanca" {
   }
 
   assert {
-    condition     = length(aws_lakeformation_resource.warehouse) == 0 && length(aws_lakeformation_lf_tag.etiqueta) == 0 && length(aws_iam_role.leitor) == 0 && length(aws_lakeformation_permissions.local_de_dados) == 0 && length(aws_glue_catalog_table_optimizer.tabela) == 0
+    condition     = length(aws_lakeformation_resource.camada) == 0 && length(aws_lakeformation_lf_tag.etiqueta) == 0 && length(aws_iam_role.leitor) == 0 && length(aws_lakeformation_permissions.local_de_dados) == 0 && length(aws_glue_catalog_table_optimizer.tabela) == 0
     error_message = "Com o interruptor desligado, o pipeline fica só com IAM, como antes."
   }
 }

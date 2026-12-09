@@ -37,12 +37,22 @@ data "aws_caller_identity" "atual" {}
 data "aws_partition" "atual" {}
 
 locals {
-  prefixo   = "saldo-contrato-${var.ambiente}"
-  conta     = data.aws_caller_identity.atual.account_id
-  particao  = data.aws_partition.atual.partition
-  warehouse = "s3://${aws_s3_bucket.dados.bucket}/warehouse"
-  landing   = "s3://${aws_s3_bucket.dados.bucket}/landing"
-  camadas   = ["bronze", "silver", "gold", "controle"]
+  prefixo  = "saldo-contrato-${var.ambiente}"
+  conta    = data.aws_caller_identity.atual.account_id
+  particao = data.aws_partition.atual.partition
+  camadas  = ["bronze", "silver", "gold", "controle"]
+  # Um bucket por camada do lakehouse: o landing e um para cada database do catálogo. Os nomes
+  # são montados aqui (e não lidos dos recursos) para serem conhecidos já no plano.
+  nomes_dos_buckets = { for n in concat(["landing"], local.camadas) : n => "${local.prefixo}-${n}-${local.conta}" }
+  landing           = "s3://${local.nomes_dos_buckets["landing"]}"
+  # Onde ficam as tabelas de cada camada: a raiz do bucket dela. É o local do database no
+  # catálogo, e o Iceberg cria cada tabela em <local do database>/<tabela>.
+  local_da_camada = { for c in local.camadas : c => "s3://${local.nomes_dos_buckets[c]}" }
+  # O local padrão (warehouse) do catálogo Iceberg: só vale para um database sem local próprio.
+  # Todos os databases do pipeline têm o seu, então na prática ele não é usado; o parâmetro
+  # continua porque o código dos jobs o exige (é o que localiza as tabelas no catálogo local).
+  # Aponta para o bucket de controle, que todas as roles de job alcançam.
+  warehouse = local.local_da_camada["controle"]
   # Camadas de consumo: as que recebem estatísticas de coluna para os motores de consulta.
   camadas_com_estatisticas = ["silver", "gold"]
 }

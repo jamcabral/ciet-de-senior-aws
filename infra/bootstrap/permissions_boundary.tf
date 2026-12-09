@@ -2,7 +2,7 @@
 #
 # A role de deploy cria as roles dos jobs e a da avaliação de qualidade. O limite é o teto do que
 # essas roles podem fazer, seja qual for a política que alguém escreva nelas: só os serviços que
-# o pipeline usa, só os dois buckets do pipeline, e de IAM só entregar a role de qualidade ao Glue. A role de deploy é obrigada a
+# o pipeline usa, só os buckets do pipeline, e de IAM só entregar a role de qualidade ao Glue. A role de deploy é obrigada a
 # aplicar este limite em toda role que criar (permissions.tf) e não pode alterá-lo.
 #
 # O nome é fixo porque infra/pipeline monta o ARN por convenção (iam.tf).

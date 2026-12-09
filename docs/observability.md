@@ -79,11 +79,11 @@ O segundo caminho existe porque o primeiro não é completo. Em homologação, a
 
 ```mermaid
 flowchart LR
-  arquivo[("landing/fin_contabilidade_saldo_contrato")] --> jb(["bronze_job"])
+  arquivo[("landing: fin_contabilidade_saldo_contrato")] --> jb(["bronze_job"])
   jb --> bronze[("bronze.lancamento_raw")]
   jb --> rej[("bronze.lancamento_rejeitado")]
   bronze --> js(["silver_job"])
-  dominio[("landing/cosif_dominio")] --> js
+  dominio[("landing: cosif_dominio")] --> js
   js --> silver[("silver.lancamento")]
   js --> quar[("silver.lancamento_quarentena")]
   js --> met[("silver.dq_metricas")]

@@ -72,24 +72,26 @@ run "homologacao" {
   }
 
   assert {
-    condition = [for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.id] == [
-      "landing-esfria-sem-acesso-e-expira-em-15-anos", "warehouse-expira", "warehouse-remove-marcador-de-exclusao",
-    ]
-    error_message = "Em hml o warehouse deve ter as duas regras de expiração e nenhuma de Intelligent-Tiering."
+    condition = (
+      toset(keys(aws_s3_bucket_lifecycle_configuration.camada)) == toset(["bronze", "silver", "gold", "controle"]) &&
+      alltrue([for c in aws_s3_bucket_lifecycle_configuration.camada : [for r in c.rule : r.id] == ["warehouse-expira", "warehouse-remove-marcador-de-exclusao"]]) &&
+      [for r in aws_s3_bucket_lifecycle_configuration.landing.rule : r.id] == ["landing-esfria-sem-acesso-e-expira-em-15-anos"]
+    )
+    error_message = "Em hml cada bucket de camada deve ter as duas regras de expiração e nenhuma de Intelligent-Tiering; o landing, só a regra dele."
   }
 
   assert {
-    condition     = one([for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.expiration[0].days if r.id == "warehouse-expira"]) == 7
+    condition     = alltrue([for c in aws_s3_bucket_lifecycle_configuration.camada : one([for r in c.rule : r.expiration[0].days if r.id == "warehouse-expira"]) == 7])
     error_message = "A expiração do warehouse em hml deve ser de 7 dias."
   }
 
   assert {
-    condition     = one([for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.noncurrent_version_expiration[0].noncurrent_days if r.id == "warehouse-expira"]) == 7
+    condition     = alltrue([for c in aws_s3_bucket_lifecycle_configuration.camada : one([for r in c.rule : r.noncurrent_version_expiration[0].noncurrent_days if r.id == "warehouse-expira"]) == 7])
     error_message = "Em hml a versão antiga deve ser apagada em 7 dias."
   }
 
   assert {
-    condition     = one([for r in aws_s3_bucket_lifecycle_configuration.dados.rule : r.expiration[0].expired_object_delete_marker if r.id == "warehouse-remove-marcador-de-exclusao"]) == true
+    condition     = alltrue([for c in aws_s3_bucket_lifecycle_configuration.camada : one([for r in c.rule : r.expiration[0].expired_object_delete_marker if r.id == "warehouse-remove-marcador-de-exclusao"]) == true])
     error_message = "Em hml o marcador de exclusão que sobra deve ser removido."
   }
 
@@ -148,6 +150,49 @@ run "homologacao" {
       length(aws_cloudwatch_metric_alarm.duracao_perto_do_limite) == 4
     )
     error_message = "Alarmes de variação de volume e de duração perto do limite de tempo de cada job."
+  }
+
+  # Um bucket por camada do lakehouse: o landing e um por database, e cada database do catálogo
+  # aponta para a raiz do seu bucket (o Iceberg cria a tabela em <local do database>/<tabela>).
+  assert {
+    condition = (
+      aws_s3_bucket.landing.bucket == "saldo-contrato-hml-landing-111122223333" &&
+      { for c, b in local.bucket_da_camada : c => b.bucket } == { for c in ["bronze", "silver", "gold", "controle"] : c => "saldo-contrato-hml-${c}-111122223333" } &&
+      alltrue([for c, d in aws_glue_catalog_database.camada : d.location_uri == "s3://saldo-contrato-hml-${c}-111122223333"]) &&
+      toset(keys(local.buckets)) == toset(["landing", "artefatos", "bronze", "silver", "gold", "controle"])
+    )
+    error_message = "Cada camada (landing, bronze, silver, gold e controle) tem o seu bucket, e cada database aponta para o dele."
+  }
+
+  # Os apontamentos dos jobs: a origem no bucket do landing e o local padrão do catálogo no de controle.
+  assert {
+    condition = (
+      aws_glue_job.job["bronze"].default_arguments["--caminho_origem"] == "s3://saldo-contrato-hml-landing-111122223333/fin_contabilidade_saldo_contrato/{ano}/{mes}/{dia}/" &&
+      aws_glue_job.job["silver"].default_arguments["--caminho_cosif"] == "s3://saldo-contrato-hml-landing-111122223333/cosif_dominio/" &&
+      alltrue([for j in aws_glue_job.job : j.default_arguments["--warehouse"] == "s3://saldo-contrato-hml-controle-111122223333"]) &&
+      alltrue([for j in aws_glue_job.job : strcontains(j.default_arguments["--conf"], "spark.sql.catalog.glue_catalog.warehouse=s3://saldo-contrato-hml-controle-111122223333")])
+    )
+    error_message = "A bronze lê o arquivo do dia e a silver lê o domínio COSIF no bucket do landing; o local padrão do catálogo é o bucket de controle."
+  }
+
+  # Bloqueio público, criptografia, versionamento e política de TLS valem para todos os buckets.
+  assert {
+    condition = alltrue([
+      for recurso in [aws_s3_bucket_public_access_block.todos, aws_s3_bucket_server_side_encryption_configuration.todos, aws_s3_bucket_versioning.todos, aws_s3_bucket_policy.somente_tls] :
+      toset(keys(recurso)) == toset(keys(local.buckets))
+    ])
+    error_message = "Todo bucket do pipeline tem bloqueio de acesso público, criptografia com a chave do domínio, versionamento e política que exige TLS."
+  }
+
+  # As políticas das roles saem desta tabela: cada job só recebe os buckets das camadas listadas.
+  assert {
+    condition = (
+      local.acessos["bronze"].le == [] && local.acessos["bronze"].escreve == ["bronze", "controle"] &&
+      local.acessos["silver"].le == ["bronze"] && local.acessos["silver"].escreve == ["silver", "controle"] &&
+      local.acessos["gold"].le == ["silver"] && local.acessos["gold"].escreve == ["gold", "controle"] &&
+      local.acessos["gold"].landing == ""
+    )
+    error_message = "O job de cada camada só lê o bucket da camada anterior e só grava no da sua camada e no de controle; o da gold não lê o landing."
   }
 
   # O job de qualidade lê as três camadas e só escreve na tabela de controle.

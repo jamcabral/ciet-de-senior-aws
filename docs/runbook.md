@@ -94,7 +94,7 @@ A esteira não executa o pipeline de dados. Depois do deploy, quem fez a mudanç
 
 - **Um job:** console do Glue (ou `aws glue start-job-run`), com `--dt_processamento` de um dia que exista no landing de homologação.
 - **Um dia inteiro:** a máquina de estados do Step Functions, com `{"dt_processamento": "AAAA-MM-DD"}`.
-- **Os três dias da amostra, com os números conferidos** (exige a amostra do desafio no landing; ela é confidencial e não foi enviada à AWS): `python scripts/aws/validate_hml.py --prefixo saldo-contrato-hml --bucket <bucket de dados de hml>`, com o perfil da conta de homologação. Apaga as tabelas de homologação, roda dezoito execuções de job e compara o resultado com `scripts/aws/sample_reference.json`. Custa mais que os outros dois: usar quando a mudança afeta as três camadas.
+- **Os três dias da amostra, com os números conferidos** (exige a amostra do desafio no landing; ela é confidencial e não foi enviada à AWS): `python scripts/aws/validate_hml.py --prefixo saldo-contrato-hml --bucket <bucket do landing de hml>`, com o perfil da conta de homologação. Apaga as tabelas de homologação (esvazia o bucket de cada camada e não toca no landing), roda dezoito execuções de job e compara o resultado com `scripts/aws/sample_reference.json`. Custa mais que os outros dois: usar quando a mudança afeta as três camadas.
 
 O que o script pode acusar:
 
@@ -109,7 +109,7 @@ O que o script pode acusar:
 
 ```bash
 python3 scripts/generate_synthetic_data.py --dia 2026-12-07 --agencias 1 --saida /tmp/landing   # 1 milhão de linhas, ~150 MB
-aws s3 sync /tmp/landing s3://<bucket de dados de hml>/landing/ --profile <perfil de hml>
+aws s3 sync /tmp/landing s3://<bucket do landing de hml>/ --profile <perfil de hml>
 ```
 
 Subir o volume em degraus (1, 32, 320 agências) e olhar o custo de cada execução antes do degrau seguinte: as 320 agências são ~50 GB por dia. O Glue cobra por máquina ligada (DPU-hora), não por giga.
@@ -120,13 +120,13 @@ O landing guarda o arquivo como chegou e esfria sozinho: sem nenhum acesso por 9
 
 ```bash
 # Em que camada está cada arquivo do dia (ArchiveStatus só aparece nos arquivados)
-aws s3api list-objects-v2 --bucket <bucket de dados> --prefix landing/fin_contabilidade_saldo_contrato/AAAA/MM/DD/ \
+aws s3api list-objects-v2 --bucket <bucket do landing> --prefix fin_contabilidade_saldo_contrato/AAAA/MM/DD/ \
   --query 'Contents[].Key' --output text | tr '\t' '\n' | while read chave; do
-    aws s3api head-object --bucket <bucket de dados> --key "$chave" --query '[StorageClass,ArchiveStatus,Restore]' --output text
+    aws s3api head-object --bucket <bucket do landing> --key "$chave" --query '[StorageClass,ArchiveStatus,Restore]' --output text
   done
 
 # Pedir a restauração de um arquivo (volta para a camada de acesso frequente; não se informa prazo em dias)
-aws s3api restore-object --bucket <bucket de dados> --key <chave do arquivo> --restore-request '{}'
+aws s3api restore-object --bucket <bucket do landing> --key <chave do arquivo> --restore-request '{}'
 ```
 
 A restauração padrão é gratuita no Intelligent-Tiering e costuma levar de 3 a 5 horas a partir da Archive Access e até 12 horas a partir da Deep Archive Access. O `head-object` mostra o andamento no campo `Restore`. Um dia reprocessado dentro de 90 dias do último acesso não passa por isso.
@@ -240,7 +240,7 @@ TF="docker run --rm -it -v $PWD:/w -w /w -v $HOME/.aws:/root/.aws:ro -e AWS_PROF
 
 ### Apagar o pipeline de um ambiente (`infra/pipeline`)
 
-Primeiro esvazie, no console do S3 (selecionar o bucket > Empty), os buckets `saldo-contrato-<ambiente>-dados-<conta>` e `saldo-contrato-<ambiente>-artefatos-<conta>`. Eles são versionados e o Terraform não apaga bucket com conteúdo; o botão do console remove todas as versões.
+Primeiro esvazie, no console do S3 (selecionar o bucket > Empty), os seis buckets do pipeline: os cinco de dados (`saldo-contrato-<ambiente>-landing-<conta>`, `-bronze-`, `-silver-`, `-gold-` e `-controle-`) e o `saldo-contrato-<ambiente>-artefatos-<conta>`. Eles são versionados e o Terraform não apaga bucket com conteúdo; o botão do console remove todas as versões.
 
 ```bash
 cd infra/pipeline

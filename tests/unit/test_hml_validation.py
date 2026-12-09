@@ -103,18 +103,29 @@ class GlueFalso:
         }
 
 
+BUCKET_DO_LANDING = "saldo-contrato-hml-landing-111122223333"
+
+
+class _PaginadorPorBucket:
+    """Um arquivo em cada bucket de camada; o landing não pode ser listado pela limpeza."""
+
+    def paginate(self, Bucket):  # noqa: N803
+        assert Bucket != BUCKET_DO_LANDING
+        return [{"Contents": [{"Key": "tabela/a.parquet"}]}, {}]
+
+
 class S3Falso:
     def __init__(self, erros=()):
         self.apagados, self.erros = [], list(erros)
 
     def get_paginator(self, _):
-        return _Paginador([{"Contents": [{"Key": "warehouse/silver/a.parquet"}]}, {}])
+        return _PaginadorPorBucket()
 
     def head_bucket(self, Bucket):  # noqa: N803
         return {}
 
     def delete_objects(self, Bucket, Delete):  # noqa: N803
-        self.apagados += [objeto["Key"] for objeto in Delete["Objects"]]
+        self.apagados += [f"{Bucket}/{objeto['Key']}" for objeto in Delete["Objects"]]
         return {"Errors": self.erros} if self.erros else {}
 
 
@@ -157,7 +168,7 @@ def _validar(glue=None, logs=None, s3=None, catalogo=CATALOGO):
         s3,
         logs or LogsFalso(),
         PREFIXO,
-        "bucket-hml",
+        BUCKET_DO_LANDING,
         REFERENCIA,
         registros.append,
         dormir=lambda _: None,
@@ -171,7 +182,10 @@ def test_validacao_roda_os_tres_dias_em_ordem_limpa_antes_e_passa_pelo_portao_de
     glue, s3, registros = _validar(logs=logs)
     assert glue.iniciadas == _sequencia()  # 18 execuções: seis por dia
     assert sorted(glue.tabelas_apagadas) == [f"{c}.tabela_antiga" for c in sorted(validate_hml.CAMADAS)]
-    assert s3.apagados == ["warehouse/silver/a.parquet"]
+    # Um bucket por camada: a limpeza esvazia os quatro e não toca no landing.
+    assert sorted(s3.apagados) == [
+        f"saldo-contrato-hml-{c}-111122223333/tabela/a.parquet" for c in sorted(validate_hml.CAMADAS)
+    ]
     # O dia só conta como fechado com o evento dia_fechado do job de qualidade da gold.
     assert [p for p in logs.pedidos if p[2] == "dia_fechado"] == [
         (dia, "qualidade_gold", "dia_fechado") for dia in DIAS
@@ -348,9 +362,9 @@ def test_vale_o_evento_mais_recente_e_so_os_posteriores_ao_inicio_da_validacao()
     assert len(logs.inicios) == 1  # todas as leituras partem do mesmo instante: o início desta validação
 
 
-def test_falha_ao_apagar_arquivos_do_warehouse_reprova():
+def test_falha_ao_apagar_arquivos_de_uma_camada_reprova():
     with pytest.raises(validate_hml.ErroDeValidacao, match="1 arquivo\\(s\\) não apagado"):
-        _validar(s3=S3Falso(erros=[{"Key": "warehouse/silver/a.parquet", "Code": "AccessDenied"}]))
+        _validar(s3=S3Falso(erros=[{"Key": "tabela/a.parquet", "Code": "AccessDenied"}]))
 
 
 def test_evento_que_nao_chega_ao_log_reprova():
@@ -361,11 +375,12 @@ def test_evento_que_nao_chega_ao_log_reprova():
 @pytest.mark.parametrize(
     "prefixo, bucket, conta, motivo",
     [
-        ("saldo-contrato-prd", "saldo-contrato-prd-dados-111122223333", None, "não é de homologação"),
-        ("saldo-contrato-hml", "saldo-contrato-prd-dados-111122223333", None, "não é o bucket de dados"),
-        ("saldo-contrato-hml", "saldo-contrato-hml-artefatos-111122223333", None, "não é o bucket de dados"),
+        ("saldo-contrato-prd", "saldo-contrato-prd-landing-111122223333", None, "não é de homologação"),
+        ("saldo-contrato-hml", "saldo-contrato-prd-landing-111122223333", None, "não é o do landing"),
+        ("saldo-contrato-hml", "saldo-contrato-hml-artefatos-111122223333", None, "não é o do landing"),
+        ("saldo-contrato-hml", "saldo-contrato-hml-gold-111122223333", None, "não é o do landing"),
         # Credenciais de outra conta (por exemplo, a de produção) com o bucket de homologação.
-        ("saldo-contrato-hml", "saldo-contrato-hml-dados-111122223333", "999999999999", "é de outra conta"),
+        ("saldo-contrato-hml", "saldo-contrato-hml-landing-111122223333", "999999999999", "é de outra conta"),
     ],
 )
 def test_validacao_e_recusada_fora_de_homologacao(prefixo, bucket, conta, motivo):
@@ -374,7 +389,7 @@ def test_validacao_e_recusada_fora_de_homologacao(prefixo, bucket, conta, motivo
 
 def test_validacao_e_aceita_na_conta_de_homologacao():
     assert (
-        validate_hml.recusar("saldo-contrato-hml", "saldo-contrato-hml-dados-111122223333", "111122223333")
+        validate_hml.recusar("saldo-contrato-hml", "saldo-contrato-hml-landing-111122223333", "111122223333")
         is None
     )
 
