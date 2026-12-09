@@ -12,7 +12,7 @@ Fonte editável: [`architecture.drawio`](architecture.drawio) (abre no draw.io o
 |---|---|
 | **Ingestão** | Landing no Amazon S3 e o job bronze (AWS Glue) |
 | **Lakehouse medallion** | Tabelas bronze, silver e gold em Apache Iceberg V3 no S3, os jobs silver e gold, o portão do AWS Glue Data Quality depois de cada camada e a tabela de controle que fecha o dia |
-| **Consumo** | Amazon Redshift ou Spark, lendo dias fechados (só desenho) |
+| **Consumo** | Notebook Spark do Glue e Amazon Redshift Serverless (SQL, com travas de custo), lendo dias fechados |
 | **Orquestração** | AWS Step Functions na conta e a mesma sequência numa DAG do Apache Airflow (local; Amazon MWAA em produção) |
 | **Governança** | Glue Data Catalog (dicionário e linhagem), AWS Lake Formation e o otimizador de tabelas |
 | **Segurança** | AWS KMS e IAM; Amazon Macie, AWS CloudTrail e Amazon GuardDuty, opcionais |
@@ -35,7 +35,7 @@ O detalhe das contas e da esteira está no diagrama da seção 10.
 | Macie, CloudTrail (eventos de dados), GuardDuty | Descoberta de dado sensível, trilha de auditoria de quem leu ou alterou cada objeto, detecção de uso indevido do dado | Terraform (`security.tf`), **desligados por variável** por causa do custo |
 | AWS Budgets, IAM (OIDC) | Alerta de gasto por conta; entrada do GitHub Actions sem chave de acesso | Terraform (`infra/bootstrap`), aplicado uma vez em cada conta |
 | AWS Budgets (ação), AWS Organizations (SCP) | Freio de gasto: ao atingir o limite do mês, o orçamento aplica na conta uma política que nega iniciar gasto novo. Atua com horas de atraso e não apaga o que já existe | Terraform (`infra/cost-guardrail`), escrito e não aplicado |
-| Redshift | Consumo analítico em SQL (o Redshift Serverless lê Iceberg V3 pelo Glue Data Catalog) | Só desenho. O consumo demonstrado é o notebook Spark do Glue (`notebooks/consumption.ipynb`) |
+| Redshift Serverless | Consumo analítico em SQL: lê as tabelas Iceberg V3 da gold e do controle pelo Glue Data Catalog, sem cópia, por esquemas externos que usam um perfil de leitura do Lake Formation. Travas de custo: capacidade fixa de 4 RPUs, tempo máximo e corte de linhas por consulta (teto de US$ 0,50 por consulta) e limite mensal de uso | Terraform (`consumption.tf`). Criado em homologação pela esteira; a primeira consulta ainda não foi feita. Detalhes em `docs/services/consumo-redshift-athena.md` |
 | Athena | — | **Não usado:** o motor atual (versão 3, Trino) não lê Iceberg V3; o Athena com DuckDB, que lê, está em prévia e fora de São Paulo |
 
 O que foi executado de verdade: em Docker local, os 299 testes e os três dias da amostra do desafio; na AWS, a infraestrutura dos dois ambientes foi implantada pela esteira, e o pipeline rodou em homologação com 1 milhão e 10 milhões de linhas fictícias. Em produção nenhum job rodou. A amostra do desafio não foi enviada à AWS.

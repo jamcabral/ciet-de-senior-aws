@@ -35,5 +35,6 @@ registrar_eventos_spark = true
 workers_avaliacao = 2
 
 # Consumo por SQL: Redshift Serverless com capacidade fixa de 4 RPUs, no máximo 750 s por consulta
-# (teto de US$ 0,50 por consulta em São Paulo) e 2 RPU-hora por dia. Parado, não cobra computação.
+# (teto de US$ 0,50 por consulta em São Paulo) e 8 RPU-hora por mês (US$ 4,78). Parado, não cobra
+# computação. Os esquemas externos gold e controle são criados no deploy.
 habilitar_redshift = true

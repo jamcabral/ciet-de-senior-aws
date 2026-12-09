@@ -40,9 +40,10 @@ Comum às roles de job: ler os artefatos; `glue:GetDatabase` e `GetTable` nas ca
 | Política `...-deploy-roles-logs-e-alertas` | `permissions.tf` | Roles com o prefixo do pipeline, logs, máquina de estados, SNS, regras de evento, alarmes |
 | Política `...-deploy-governanca` | `governance.tf` | Lake Formation e otimizador de tabelas |
 | Política `...-deploy-seguranca-e-monitoramento` | `permissions_security.tf` | Painel, bucket de auditoria, trilha, Macie, GuardDuty |
+| Política `...-deploy-consumo` | `permissions.tf` | Redshift Serverless de consumo: namespace, workgroup e limite de uso; leitura da rede do workgroup; concessão de KMS só para serviço da AWS; executar e acompanhar SQL pela Data API (os esquemas externos). Como criou o namespace, a role de deploy é superusuária do banco de consumo e consegue consultar o que os esquemas externos expõem |
 | Política `saldo-contrato-<ambiente>-limite` | `permissions_boundary.tf` | Limite de permissões das roles do pipeline |
 
-São quatro políticas gerenciadas, e não embutidas, porque as embutidas de uma role somam no máximo 10.240 caracteres.
+São cinco políticas gerenciadas, e não embutidas, porque as embutidas de uma role somam no máximo 10.240 caracteres.
 
 O que a role de deploy **não** pode:
 
@@ -112,7 +113,7 @@ Permissão nova em role: a menor possível, com o motivo no comentário, e teste
 
 | Item | Situação |
 |---|---|
-| Base (provedor OIDC, role de deploy, quatro políticas, limite) | Aplicada à mão nas contas de homologação e de produção |
+| Base (provedor OIDC, role de deploy, cinco políticas, limite) | Aplicada à mão nas contas de homologação e de produção. A quinta política (Redshift de consumo) e as correções mais recentes do limite só estão em homologação |
 | Entrada por OIDC | Exercitada: a esteira implantou nas duas contas. A confiança usa a identificação imutável do repositório |
 | Roles do pipeline e chave KMS | Implantadas nas duas contas pela esteira |
 | Roles de job (bronze, silver, gold, qualidade), orquestração e avaliação | Exercitadas em homologação pelas execuções do pipeline |

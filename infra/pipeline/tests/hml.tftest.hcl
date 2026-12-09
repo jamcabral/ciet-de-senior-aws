@@ -29,16 +29,14 @@ mock_provider "aws" {
 run "homologacao" {
   command = plan
 
-  # Redshift de consumo: capacidade fixa, tempo máximo por consulta, limite diário que desliga e
-  # namespace com a chave do domínio.
+  # Redshift de consumo: capacidade fixa, tempo máximo e corte de linhas por consulta, um único
+  # limite de uso (o mensal, que desliga) e namespace com a chave do domínio.
   assert {
     condition = (
       aws_redshiftserverless_workgroup.consumo[0].base_capacity == 4 &&
       aws_redshiftserverless_workgroup.consumo[0].max_capacity == 4 &&
       aws_redshiftserverless_workgroup.consumo[0].publicly_accessible == false &&
       one([for p in aws_redshiftserverless_workgroup.consumo[0].config_parameter : p.parameter_value if p.parameter_key == "max_query_execution_time"]) == "750" &&
-      aws_redshiftserverless_usage_limit.diario[0].breach_action == "deactivate" &&
-      aws_redshiftserverless_usage_limit.diario[0].amount == 2 &&
       aws_redshiftserverless_usage_limit.mensal[0].period == "monthly" &&
       aws_redshiftserverless_usage_limit.mensal[0].amount == 8 &&
       aws_redshiftserverless_usage_limit.mensal[0].breach_action == "deactivate" &&
@@ -46,7 +44,26 @@ run "homologacao" {
       aws_redshiftserverless_workgroup.consumo[0].price_performance_target[0].enabled == false &&
       aws_redshiftserverless_namespace.consumo[0].kms_key_id == aws_kms_key.dominio.arn
     )
-    error_message = "O Redshift de consumo tem 4 RPUs fixos sem escalonamento por IA, 750 s e 50 milhões de linhas lidas por consulta, 2 RPU-hora por dia e 8 por mês com desligamento, e a chave do domínio."
+    error_message = "O Redshift de consumo tem 4 RPUs fixos sem escalonamento por IA, 750 s e 50 milhões de linhas lidas por consulta, 8 RPU-hora por mês com desligamento, e a chave do domínio."
+  }
+
+  # Esquemas externos de consumo: gold e controle, pelo perfil contabilidade (Lake Formation), com
+  # uso liberado a quem entra no workgroup. O SQL só roda de novo se o texto ou o workgroup mudar.
+  assert {
+    condition = (
+      { for k, s in aws_redshiftdata_statement.esquema_externo : k => s.sql } == {
+        controle = "CREATE EXTERNAL SCHEMA IF NOT EXISTS controle FROM DATA CATALOG DATABASE 'controle' IAM_ROLE 'arn:aws:iam::111122223333:role/saldo-contrato-hml-leitor-contabilidade'"
+        gold     = "CREATE EXTERNAL SCHEMA IF NOT EXISTS gold FROM DATA CATALOG DATABASE 'gold' IAM_ROLE 'arn:aws:iam::111122223333:role/saldo-contrato-hml-leitor-contabilidade'"
+      } &&
+      { for k, s in aws_redshiftdata_statement.uso_do_esquema : k => s.sql } == {
+        controle = "GRANT USAGE ON SCHEMA controle TO PUBLIC"
+        gold     = "GRANT USAGE ON SCHEMA gold TO PUBLIC"
+      } &&
+      alltrue([for s in aws_redshiftdata_statement.esquema_externo : s.database == "consumo" && s.workgroup_name == "saldo-contrato-hml-consumo"]) &&
+      keys(terraform_data.sql_de_consumo) == ["controle", "gold"] &&
+      terraform_data.travas_por_consulta[0].input == { segundos = 750, linhas = 50000000 }
+    )
+    error_message = "Os esquemas externos gold e controle usam o perfil contabilidade e são criados pela Data API no banco consumo."
   }
 
   assert {

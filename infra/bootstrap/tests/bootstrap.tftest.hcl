@@ -316,6 +316,16 @@ run "tamanho_das_politicas_cabe_no_iam" {
     error_message = "kms:CreateGrant na role de deploy só para concessões pedidas por serviço da AWS."
   }
 
+  # Data API do Redshift: executar SQL só nos workgroups da conta e da região; nada de ler
+  # resultado de consulta (GetStatementResult) nem de usar segredo.
+  assert {
+    condition = (
+      one([for st in jsondecode(data.aws_iam_policy_document.deploy_consumo.json).Statement : st.Resource if st.Sid == "ExecutarSqlNoRedshiftDeConsumo"]) == "arn:aws:redshift-serverless:sa-east-1:111122223333:workgroup/*" &&
+      join(",", sort(flatten([for st in jsondecode(data.aws_iam_policy_document.deploy_consumo.json).Statement : flatten([st.Action]) if startswith(flatten([st.Action])[0], "redshift-data:")]))) == "redshift-data:DescribeStatement,redshift-data:ExecuteStatement"
+    )
+    error_message = "A role de deploy só executa e acompanha SQL pela Data API, nos workgroups da própria conta."
+  }
+
   # São cinco políticas gerenciadas anexadas (embutidas, somariam mais que os 10.240 do IAM).
   assert {
     condition     = aws_iam_policy.deploy_infra.name == "saldo-contrato-hml-deploy-infraestrutura" && aws_iam_role_policy_attachment.deploy_governanca.role == "saldo-contrato-hml-deploy"

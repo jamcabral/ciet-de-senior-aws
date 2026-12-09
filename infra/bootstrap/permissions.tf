@@ -269,6 +269,23 @@ data "aws_iam_policy_document" "deploy_consumo" {
       values   = ["true"]
     }
   }
+  # Esquemas externos de consumo: o Terraform executa o SQL (CREATE EXTERNAL SCHEMA e GRANT USAGE)
+  # pela Data API do Redshift, com a identidade desta role, que é superusuária do banco por ter
+  # criado o namespace. A credencial temporária do banco vem de redshift-serverless:GetCredentials
+  # (já coberta acima). ExecuteStatement aceita o workgroup como recurso; DescribeStatement, não
+  # (Service Authorization Reference, "Actions, resources, and condition keys for Amazon Redshift
+  # Data API"). Consequência a conhecer: por esse caminho a role de deploy consegue consultar o
+  # que os esquemas externos expõem (a gold e o controle, pelo perfil de leitura).
+  statement {
+    sid       = "ExecutarSqlNoRedshiftDeConsumo"
+    actions   = ["redshift-data:ExecuteStatement"]
+    resources = ["${local.arn}:redshift-serverless:${local.regiao_conta}:workgroup/*"]
+  }
+  statement {
+    sid       = "AcompanharOSqlExecutado"
+    actions   = ["redshift-data:DescribeStatement"]
+    resources = ["*"]
+  }
   # Na primeira vez, o serviço cria a própria role vinculada (AWSServiceRoleForRedshift).
   statement {
     sid       = "RoleVinculadaDoRedshift"
@@ -282,6 +299,8 @@ data "aws_iam_policy_document" "deploy_consumo" {
   }
 }
 
+# A descrição não muda quando a política ganha ações: mudar a descrição obriga a recriar a política
+# (e a desanexá-la da role por um instante). Hoje ela cobre também os esquemas externos.
 resource "aws_iam_policy" "deploy_consumo" {
   name        = "${local.prefixo}-deploy-consumo"
   description = "Role de deploy: Redshift Serverless de consumo (namespace, workgroup e limites)"

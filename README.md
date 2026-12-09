@@ -161,7 +161,7 @@ Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); q
 - **Linha rejeitada na bronze não entra no saldo do dia.** Abaixo do limite o dia segue, e um alarme avisa de qualquer linha rejeitada; o valor do limite (15%) repete o da silver e deve ser calibrado com o dono do dado.
 - **Domínio COSIF sem vigência:** reprocessar um dia antigo usa o domínio atual.
 - **Retenção de 5 + 10 anos** está implementada para o arquivo de origem; para as tabelas Iceberg há só o desenho (`docs/architecture.md`, seção 8).
-- Redshift e BI, MWAA e glossário de negócio (SageMaker Catalog) estão só no desenho.
+- BI, MWAA e glossário de negócio (SageMaker Catalog) estão só no desenho. O Redshift Serverless de consumo está criado em homologação, com travas de custo; a leitura das tabelas por ele ainda não foi provada.
 
 ## Próximos passos
 

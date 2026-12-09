@@ -4,7 +4,7 @@
 
 Consumo é a leitura das tabelas gold por quem usa o dado. A regra para qualquer consumidor: ler só **dias fechados**, isto é, cruzar com `controle.fechamento_diario` na etapa `qualidade_gold`. Um dia invalidado mantém os dados antigos nas tabelas até ser refeito, e nada obriga o consumidor a consultar o controle.
 
-Hoje existe um caminho de consumo: um notebook Spark do AWS Glue (sessão interativa), só de leitura. O Amazon Redshift Serverless de consumo em SQL está no Terraform (`infra/pipeline/consumption.tf`), com travas de custo, e **ainda não foi criado na conta** (aguarda o deploy). O Amazon Athena não é usado, pelos motivos abaixo.
+Hoje existe um caminho de consumo: um notebook Spark do AWS Glue (sessão interativa), só de leitura. O Amazon Redshift Serverless de consumo em SQL está no Terraform (`infra/pipeline/consumption.tf`), com travas de custo e com os esquemas externos `gold` e `controle` criados no próprio deploy; foi criado em homologação, e a primeira consulta ainda não foi feita. O Amazon Athena não é usado, pelos motivos abaixo.
 
 As tabelas são Iceberg V3, e isso restringe os motores: precisa ser um que leia V3.
 
@@ -34,6 +34,18 @@ O que o notebook mostra:
 
 **Redshift Serverless.** Lê as tabelas Iceberg V3 pelo Glue Data Catalog, sem cópia: um esquema externo aponta para o database da camada, com a role de um perfil de leitura, e o Lake Formation entrega só o que a etiqueta do perfil permite. Parado, não cobra computação; cobra RPUs x segundos enquanto uma consulta roda, inclusive nas consultas ao lake, com mínimo de 60 segundos.
 
+Como o acesso é montado, em três camadas:
+
+| Pergunta | Quem responde | Onde está |
+|---|---|---|
+| Quem entra no Redshift? | IAM: quem tem `redshift-serverless:GetCredentials` no workgroup entra com a própria identidade, sem senha (editor de consultas do console ou Data API). Cada identidade vira um usuário do banco (`IAMR:<role>`) | Permissão da identidade de quem consulta |
+| Quais esquemas a pessoa usa? | O banco: `gold` e `controle` têm uso liberado a todos os usuários do workgroup (`GRANT USAGE ... TO PUBLIC`) | `consumption.tf`, executado no deploy |
+| O que o esquema enxerga? | Lake Formation: cada esquema externo lê com a role do perfil `contabilidade`, que alcança a gold e o controle | `governance.tf` |
+
+Os dois esquemas externos são criados pelo Terraform, que executa o SQL pela Data API do Redshift com a identidade da role de deploy. Quem cria o namespace vira superusuário do banco dele, então não existe senha de administrador para guardar. O SQL só roda de novo quando o texto dele ou o workgroup muda.
+
+Limite com Iceberg V3: o Redshift lê V3 no Serverless desde agosto de 2026, mas não lê tipos complexos (lista, mapa, estrutura). As tabelas da gold e do controle não têm; a quarentena da silver tem uma lista (`motivos_rejeicao`) e por isso não é exposta no Redshift: quem a consulta é o notebook Spark.
+
 Travas de custo (todas no Terraform):
 
 | Trava | Valor | Efeito |
@@ -41,8 +53,9 @@ Travas de custo (todas no Terraform):
 | Capacidade fixa (base = máximo), sem o escalonamento por IA | 4 RPUs | O custo por segundo não muda. O escalonamento por IA é o padrão dos workgroups novos desde abril de 2026 e fica desligado |
 | Tempo máximo por consulta (`max_query_execution_time`) | 750 s | Nenhuma consulta passa de 4 x 750 / 3600 x US$ 0,5976 (tarifa de São Paulo) = US$ 0,50 |
 | Linhas lidas por passo de leitura (`max_scan_row_count`) | 50 milhões em hml, 500 milhões em prd | A consulta que varre demais (o `SELECT *` sem filtro) é interrompida logo que passa do corte e custa a cobrança mínima de 60 s (US$ 0,04). O corte deixa passar um dia inteiro da maior tabela de consumo |
-| Limite diário de uso | 2 RPU-hora (US$ 1,20) | Ao bater, as consultas de usuário são desligadas até o dia seguinte |
-| Limite mensal de uso | 8 RPU-hora (US$ 4,78) | Ao bater, as consultas de usuário são desligadas até o mês seguinte |
+| Limite mensal de uso | 8 RPU-hora (US$ 4,78) | Ao bater, as consultas de usuário são desligadas até o mês seguinte. É um só: o serviço aceita um único limite com a ação de desligar por workgroup |
+
+Mudar o tempo máximo ou o corte de linhas recria o workgroup (cerca de dois minutos); o banco e os esquemas externos ficam no namespace e não são afetados. O serviço devolve outros nove parâmetros com valor padrão, e o Terraform ignora a lista depois da criação para não acusar uma diferença a cada deploy.
 
 Nenhuma consulta é recusada antes de começar pelo custo previsto: nem o Redshift nem o Athena fazem isso. Os dois interrompem a consulta ao atingir o limite e cobram o que rodou até ali (Amazon Redshift Management Guide, "Billing for Amazon Redshift Serverless"; Amazon Athena User Guide, "Configure per-query and per-workgroup data usage controls").
 
@@ -80,16 +93,31 @@ ORDER BY s.dt_referencia
 
 Gerar as estatísticas de coluna antes de consultar por outro motor: comando em [glue-data-catalog.md](glue-data-catalog.md).
 
-Redshift (editor de consultas do console, entrando com a identidade do IAM): criar uma vez o esquema externo de cada camada, com a role do perfil de leitura, e consultar.
+Redshift: no console, Amazon Redshift > Query editor v2 > workgroup `saldo-contrato-<ambiente>-consumo` > conectar como **Federated user**, banco `consumo`. Os esquemas `gold` e `controle` já existem. Sempre com filtro no dia e só dias fechados:
 
 ```sql
-CREATE EXTERNAL SCHEMA gold FROM DATA CATALOG DATABASE 'gold'
-IAM_ROLE 'arn:aws:iam::<conta>:role/saldo-contrato-<ambiente>-leitor-<perfil>';
+SELECT s.dt_referencia, count(*) AS contratos, sum(s.vl_saldo_acumulado) AS saldo
+FROM gold.saldo_contrato_diario s
+JOIN controle.fechamento_diario f
+  ON f.dt_referencia = s.dt_referencia AND f.etapa = 'qualidade_gold'
+WHERE s.dt_referencia = '<AAAA-MM-DD>'
+GROUP BY s.dt_referencia;
+```
 
-SELECT dt_referencia, count(*) AS contratos, sum(vl_saldo_acumulado) AS saldo
-FROM gold.saldo_contrato_diario
-WHERE dt_referencia = '<AAAA-MM-DD>'
-GROUP BY dt_referencia;
+A mesma consulta pela linha de comando (Data API):
+
+```bash
+aws redshift-data execute-statement --workgroup-name saldo-contrato-<ambiente>-consumo --database consumo \
+  --sql "<consulta>" --query Id --output text --profile <perfil>
+aws redshift-data describe-statement --id <id> --query '[Status,Error]' --profile <perfil>
+aws redshift-data get-statement-result --id <id> --profile <perfil>
+```
+
+Consultas interrompidas pelas travas e por quê (visão de sistema do Serverless):
+
+```sql
+SELECT query_id, status, elapsed_time / 1000000 AS segundos, error_message
+FROM sys_query_history WHERE status <> 'success' ORDER BY start_time DESC LIMIT 20;
 ```
 
 Quanto o Redshift custou por dia (consulta da documentação da AWS, com a tarifa de São Paulo):
@@ -108,7 +136,7 @@ FROM sys_serverless_usage GROUP BY 1 ORDER BY 1;
 | Role de consumo | Implantada em homologação e em produção; nunca usada |
 | Estatísticas de coluna | Role e comando prontos; **nunca executadas** |
 | Leitura por perfil governado (Lake Formation) | **Nunca exercitada** |
-| Redshift Serverless | No Terraform, com as travas de custo; **não criado na conta** (aguarda o deploy em hml). A confirmar depois de criado: a leitura da gold em Iceberg V3 pelo Lake Formation e se o corte por linhas lidas vale para tabela externa (a documentação fala em "rows in a scan step", sem distinguir) |
+| Redshift Serverless | **Criado em homologação** pela esteira: 4 RPUs fixos, 750 s e 50 milhões de linhas por consulta, limite mensal de 8 RPU-hora, chave do domínio (conferido na conta). Em produção ainda não. A criação dos esquemas externos pelo deploy ainda não rodou. **A confirmar com a primeira consulta:** a leitura da gold em Iceberg V3 pelo Lake Formation e se o corte por linhas lidas vale para tabela externa (a documentação fala em "rows in a scan step", sem distinguir) |
 | Athena | **Não usado.** As limitações acima vêm da documentação e do anúncio da AWS; não foram testadas na conta |
 | BI (Amazon QuickSight) | Só desenho |
 

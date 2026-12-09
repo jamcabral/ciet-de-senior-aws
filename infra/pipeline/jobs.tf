@@ -5,7 +5,7 @@ data "archive_file" "pacote" {
   type        = "zip"
   source_dir  = "${path.module}/../../src"
   output_path = "${path.module}/.build/saldo_contrato.zip"
-  excludes    = ["**/__pycache__/**"]
+  excludes    = ["**/__pycache__/**", "**/.DS_Store"]
 }
 
 resource "aws_s3_object" "pacote" {

@@ -25,6 +25,7 @@ Diferenças entre os ambientes na role de deploy:
 Limites conhecidos destas permissões:
 
 - **A proteção do dado de produção vale para o acesso direto e evita acidente, não ataque.** A role de deploy administra o bucket e o catálogo pelo Terraform (pode mudar política e ciclo de vida, e apagar um database) e implanta o código dos jobs que leem o dado. Contra uma mudança maliciosa por esse caminho, o controle é a aprovação humana antes do `apply` em produção, com o plano à vista.
+- **Superusuária do banco do Redshift de consumo:** quem cria o namespace do Redshift Serverless vira superusuário do banco dele. É com essa identidade que a esteira cria os esquemas externos. Por esse caminho a role de deploy consegue consultar o que os esquemas expõem (a gold e o controle, pelo perfil de leitura). Vale o mesmo controle dos itens desta lista: aprovação humana antes do `apply` em produção.
 - **Administradora do Lake Formation:** um administrador pode conceder a si mesmo a leitura de qualquer tabela. Vale o mesmo controle do item acima: aprovação humana antes do `apply` em produção.
 - **Chave KMS:** as ações de chave valem para qualquer chave da conta, porque criar chave não aceita restrição por nome. A conta é dedicada ao pipeline; restringir por etiqueta é um ajuste para depois do primeiro deploy.
 - **Ponto de partida, nunca exercitado.** No primeiro `plan`/`apply` pela esteira, o que faltar aparece como `AccessDenied` e entra em `permissions.tf`; depois, o IAM Access Analyzer gera a política a partir do que a role de fato usou, para apertar o que sobrou.
