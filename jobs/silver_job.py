@@ -113,8 +113,8 @@ def executar(argv: list[str] | None = None) -> None:
         # dividida em baldes, sem embaralhar o histórico (published_ids.py). O resultado é
         # pequeno e fica em cache: 'classificado' o usa, e a tabela de ids é regravada no fim.
         published_ids.preparar(spark, baldes, SILVER, dia)
-        ja_publicados = published_ids.ja_publicados(spark, bronze_dia, dia).persist()
-        log.info("ids_ja_publicados", ids_do_dia_ja_publicados_antes=ja_publicados.count())
+        ja_publicados, quantos = published_ids.ja_publicados(spark, bronze_dia, dia)
+        log.info("ids_ja_publicados", ids_do_dia_ja_publicados_antes=quantos)
 
         # Persistido: o mesmo DataFrame alimenta a contagem e as escritas de silver e quarentena.
         classificado = quality_rules.classificar(bronze_dia, cosif, ja_publicados).persist()

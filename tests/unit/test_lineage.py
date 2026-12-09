@@ -24,7 +24,7 @@ def _publicar(glue, ambiente="aws"):
         LogJob("silver_job", "jr_1", str(DIA)), ambiente, "silver_job", "jr_1", DIA,
         le=["glue_catalog.bronze.lancamento_raw", "s3://dados/landing/cosif_dominio/"],
         grava=["glue_catalog.silver.lancamento", "glue_catalog.controle.fechamento_diario"],
-        clientes=lambda: (glue, "sa-east-1", "111122223333"),
+        clientes=lambda: (lambda evento: glue.post_lineage_event(Event=evento), "sa-east-1", "111122223333"),
     )  # fmt: skip
 
 

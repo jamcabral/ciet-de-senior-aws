@@ -15,6 +15,7 @@ Fonte: AWS Prescriptive Guidance, "Using Apache Iceberg on AWS", e AWS Big Data 
 Ancestry optimizes a 100-billion-row Iceberg table" (storage-partitioned join).
 """
 
+from contextlib import contextmanager
 from datetime import date
 
 from pyspark.sql import DataFrame, SparkSession
@@ -26,8 +27,36 @@ from saldo_contrato.schemas import COLUNA_PARTICAO
 PUBLICADOS = nome_tabela("silver", "id_publicado")
 CANDIDATOS = nome_tabela("silver", "id_candidato")
 _DDL = f"id_transacao STRING, {COLUNA_PARTICAO} DATE"
-# A sessão precisa da configuração de config.CONFIGURACAO_DE_BALDES para o Spark aproveitar a
-# divisão em baldes; criar_spark já a aplica.
+# Configuração que faz o Spark cruzar balde a balde duas tabelas Iceberg divididas do mesmo jeito
+# (storage-partitioned join). Vale SÓ durante o cruzamento dos ids. Ligada na sessão inteira, ela
+# faz toda leitura de tabela Iceberg virar uma tarefa por partição: numa tabela particionada por
+# dia, o dia inteiro era lido por uma tarefa só, sem paralelismo. Foi o que se mediu em
+# homologação com 32 milhões de linhas: sete leituras da silver no portão de qualidade, cada uma
+# numa única tarefa, 17 minutos no total, com 24 núcleos disponíveis.
+CONFIGURACAO = {
+    "spark.sql.sources.v2.bucketing.enabled": "true",
+    "spark.sql.sources.v2.bucketing.pushPartValues.enabled": "true",
+    "spark.sql.sources.v2.bucketing.partiallyClusteredDistribution.enabled": "true",
+    "spark.sql.iceberg.planning.preserve-data-grouping": "true",
+    "spark.sql.requireAllClusterKeysForCoPartition": "false",
+}
+
+
+@contextmanager
+def _cruzando_por_baldes(spark: SparkSession):
+    """Liga a configuração de baldes e devolve a sessão ao que era ao sair."""
+    antes = {chave: spark.conf.get(chave, None) for chave in CONFIGURACAO}
+    for chave, valor in CONFIGURACAO.items():
+        spark.conf.set(chave, valor)
+    try:
+        yield
+    finally:
+        for chave, valor in antes.items():
+            if valor is None:
+                spark.conf.unset(chave)
+            else:
+                spark.conf.set(chave, valor)
+
 
 
 def preparar(spark: SparkSession, baldes: int, silver: str, dia: date) -> None:
@@ -52,17 +81,22 @@ def preparar(spark: SparkSession, baldes: int, silver: str, dia: date) -> None:
         anteriores.select("id_transacao", COLUNA_PARTICAO).writeTo(PUBLICADOS).append()
 
 
-def ja_publicados(spark: SparkSession, do_dia: DataFrame, dia: date) -> DataFrame:
+def ja_publicados(spark: SparkSession, do_dia: DataFrame, dia: date) -> tuple[DataFrame, int]:
     """Ids do dia que já foram publicados em dias ANTERIORES (o próprio dia está sendo refeito).
 
-    Grava os ids do dia na tabela de apoio e cruza as duas tabelas balde a balde.
+    Grava os ids do dia na tabela de apoio e cruza as duas tabelas balde a balde. Devolve o
+    resultado já calculado e em cache (quem chama faz o unpersist) e quantos ids são: o cálculo
+    tem de acontecer aqui dentro, enquanto a configuração de baldes está ligada.
     """
     # Sem distinct: seria um embaralhamento de todos os ids do dia só para tirar repetidos, e
     # quem usa o resultado (pequeno) já os tira.
     ids = do_dia.select("id_transacao").filter(F.col("id_transacao").isNotNull())
     ids.withColumn(COLUNA_PARTICAO, F.lit(dia)).writeTo(CANDIDATOS).overwrite(F.lit(True))
-    anteriores = spark.table(PUBLICADOS).filter(F.col(COLUNA_PARTICAO) < F.lit(dia))
-    return spark.table(CANDIDATOS).select("id_transacao").join(anteriores, "id_transacao", "left_semi")
+    with _cruzando_por_baldes(spark):
+        anteriores = spark.table(PUBLICADOS).filter(F.col(COLUNA_PARTICAO) < F.lit(dia))
+        candidatos = spark.table(CANDIDATOS).select("id_transacao")
+        repetidos = candidatos.join(anteriores, "id_transacao", "left_semi").persist()
+        return repetidos, repetidos.count()
 
 
 def publicar(spark: SparkSession, silver: str, dia: date) -> None:

@@ -66,11 +66,35 @@ def montar_evento(
 
 
 def _clientes():
+    """Devolve (função que envia o evento, região, conta), com as credenciais da role do job."""
     import boto3  # só existe no ambiente do Glue
 
     sessao = boto3.session.Session()
+    regiao = sessao.region_name
     conta = sessao.client("sts").get_caller_identity()["Account"]
-    return sessao.client("glue"), sessao.region_name, conta
+    glue = sessao.client("glue")
+    if hasattr(glue, "post_lineage_event"):
+        return (lambda evento: glue.post_lineage_event(Event=evento)), regiao, conta
+    # O boto3 que vem no Glue 6.1 é anterior à operação PostLineageEvent (visto em homologação:
+    # "'Glue' object has no attribute 'post_lineage_event'"). A API é a mesma; aqui a chamada é
+    # feita direto, assinada com as credenciais da sessão (Signature Version 4).
+    return (lambda evento: _enviar_assinado(sessao, regiao, evento)), regiao, conta
+
+
+def _enviar_assinado(sessao, regiao: str, evento: str) -> None:
+    import urllib.request
+
+    from botocore.auth import SigV4Auth
+    from botocore.awsrequest import AWSRequest
+
+    url = f"https://glue.{regiao}.amazonaws.com/"
+    corpo = json.dumps({"Event": evento}).encode("utf-8")
+    cabecalhos = {"Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": "AWSGlue.PostLineageEvent"}
+    pedido = AWSRequest(method="POST", url=url, data=corpo, headers=cabecalhos)
+    SigV4Auth(sessao.get_credentials().get_frozen_credentials(), "glue", regiao).add_auth(pedido)
+    envio = urllib.request.Request(url, data=corpo, headers=dict(pedido.headers), method="POST")  # noqa: S310
+    with urllib.request.urlopen(envio, timeout=20) as resposta:  # noqa: S310 (endereço fixo do Glue)
+        resposta.read()
 
 
 def publicar(
@@ -81,7 +105,7 @@ def publicar(
     if ambiente != "aws":
         return False
     try:
-        glue, regiao, conta = clientes()
+        enviar, regiao, conta = clientes()
         catalogo = f"arn:aws:glue:{regiao}:{conta}"
 
         def conjunto(item: str) -> tuple[str, str]:
@@ -91,7 +115,7 @@ def publicar(
             return catalogo, f"table/{database}/{tabela}"
 
         evento = montar_evento(job, run_id, dia, [conjunto(i) for i in le], [conjunto(i) for i in grava])
-        glue.post_lineage_event(Event=json.dumps(evento, ensure_ascii=False))
+        enviar(json.dumps(evento, ensure_ascii=False))
         log.info("linhagem_publicada", origens=len(le), destinos=len(grava))
         return True
     except Exception as erro:  # noqa: BLE001 (a linhagem não pode derrubar o job)

@@ -176,13 +176,24 @@ def test_o_cruzamento_com_os_ids_publicados_nao_embaralha_o_historico(spark, cen
     ingerir(cenario, D2)
     spark.conf.set("spark.sql.autoBroadcastJoinThreshold", "-1")  # tabela pequena não vale como prova
     try:
-        ja = published_ids.ja_publicados(spark, spark.table(silver_job.BRONZE), date.fromisoformat(D2))
+        do_dia = spark.table(silver_job.BRONZE).filter(f"dt_processamento = DATE'{D2}'")
+        ja, quantos = published_ids.ja_publicados(spark, do_dia, date.fromisoformat(D2))
         plano = ja._jdf.queryExecution().executedPlan().toString()
-        assert ja.collect()[0][0] == "x"
+        assert (quantos, ja.collect()[0][0]) == (1, "x")
+        ja.unpersist()
     finally:
         spark.conf.unset("spark.sql.autoBroadcastJoinThreshold")
     assert "Exchange" not in plano, plano
     assert plano.count("groupedBy=id_transacao_bucket") >= 2
+
+
+def test_a_configuracao_de_baldes_vale_so_durante_o_cruzamento(spark, cenario):
+    """Ligada na sessão inteira, ela faz cada partição de dia ser lida por uma tarefa só."""
+    cenario.gravar_origem([lancamento("x", D1)])
+    _rodar(cenario, D1)
+    for chave in published_ids.CONFIGURACAO:
+        assert spark.conf.get(chave, None) != "true" or chave.endswith("bucketing.enabled"), chave
+    assert spark.conf.get("spark.sql.iceberg.planning.preserve-data-grouping", "false") == "false"
 
 
 OPCIONAIS_INVALIDOS = [{"limite_quarentena": "nan"}, {"limite_quarentena": "abc"}]
