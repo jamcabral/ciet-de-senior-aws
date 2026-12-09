@@ -6,13 +6,13 @@ O IAM define quem pode o quê. Há uma role por job, cada uma só com as camadas
 
 A esteira entra em cada conta por OIDC: o GitHub Actions troca um token assinado por credenciais temporárias da role de deploy. Não existe chave de acesso guardada no GitHub nem no repositório. Toda role que a esteira cria leva um limite de permissões (*permissions boundary*) definido na base da conta; sem ele, a esteira poderia criar uma role com mais poder que o dela e assumi-la.
 
-O KMS fornece a chave do domínio, que cifra dados, artefatos, logs e o tópico de alertas.
+O KMS fornece a chave do domínio, que cifra dados, artefatos, logs, o tópico de alertas e o namespace do Redshift de consumo.
 
 ## O que está configurado
 
 ### Roles do pipeline (`infra/pipeline`)
 
-Todas levam o limite `saldo-contrato-<ambiente>-limite` e só podem ser assumidas pelo serviço indicado, nesta conta (`aws:SourceAccount`).
+Todas levam o limite `saldo-contrato-<ambiente>-limite`. As de serviço só podem ser assumidas pelo serviço indicado, nesta conta (`aws:SourceAccount`).
 
 | Role | Onde está no código | Quem assume | O que pode |
 |---|---|---|---|
@@ -24,11 +24,13 @@ Todas levam o limite `saldo-contrato-<ambiente>-limite` e só podem ser assumida
 | `...-qualidade` | `observability.tf` | Glue Data Quality | Lê as regras e as três camadas, publica o resultado. Não grava em tabela |
 | `...-orquestracao` | `orchestration.tf` | Step Functions | Rodar, consultar e parar os jobs do pipeline |
 | `...-lake-formation` | `governance.tf` | Lake Formation | Acesso ao `warehouse/` e à chave, para o local registrado |
-| `...-leitor-contabilidade`, `...-leitor-auditoria` | `governance.tf` | Identidades da própria conta | Ler o catálogo e pedir o dado ao Lake Formation; sem acesso direto ao S3 |
+| `...-leitor-contabilidade`, `...-leitor-auditoria` | `governance.tf` | Identidades da própria conta e, com `habilitar_redshift`, o Redshift (as duas ficam associadas ao namespace de consumo; os esquemas externos usam a de contabilidade) | Ler o catálogo e pedir o dado ao Lake Formation; sem acesso direto ao S3 |
 | `...-estatisticas` | `governance.tf` | Glue | Ler `silver` e `gold` e gravar as estatísticas de coluna |
 | `...-otimizador` | `governance.tf` | Glue | Manutenção das tabelas. Só existe com `tabelas_criadas = true` |
 
-Comum às roles de job: ler os artefatos; `glue:GetDatabase` e `GetTable` nas camadas que usa; `CreateTable` e `UpdateTable` só nas que escreve; usar a chave do domínio; gravar nos grupos de log do pipeline; publicar métricas só nos namespaces `Glue` e `Glue Data Quality`; `glue:PostLineageEvent` (recurso `*`, a ação não aceita restrição) e `glue:PublishDataQuality`.
+Comum às roles de job: ler os artefatos; `glue:GetDatabase` e `GetTable` nas camadas que usa; `CreateTable` e `UpdateTable` só nas que escreve; usar a chave do domínio; gravar nos grupos de log do pipeline; publicar métricas só nos namespaces `Glue` e `Glue Data Quality`; `glue:PostLineageEvent` (recurso `*`, a ação não aceita restrição) e `glue:PublishDataQuality`. A role de consumo não publica qualidade nem métricas de qualidade.
+
+Não há role do pipeline para entrar no Redshift de consumo: entra quem já tem `redshift-serverless:GetCredentials` no workgroup, com a própria identidade ([consumo-redshift-athena.md](consumo-redshift-athena.md)).
 
 ### Base da conta (`infra/bootstrap`, aplicada à mão)
 
@@ -37,7 +39,7 @@ Comum às roles de job: ler os artefatos; `glue:GetDatabase` e `GetTable` nas ca
 | Provedor OIDC `token.actions.githubusercontent.com` | `oidc.tf` | Federação com o GitHub Actions; audiência `sts.amazonaws.com`. Um por conta (`criar_provedor_oidc`) |
 | Role `saldo-contrato-<ambiente>-deploy` | `oidc.tf` | Assumida pela esteira. A confiança exige as três condições: audiência, `sub` igual a `repo:<repositório>:environment:<ambiente>` e `ref` igual à branch do ambiente (`hml` em homologação, `main` em produção). Sessão de até 2 horas |
 | Política `...-deploy-infraestrutura` | `permissions.tf` | Estado do Terraform (só as duas chaves do módulo principal), os dois buckets do pipeline, chave KMS, catálogo, jobs e conjuntos de regras |
-| Política `...-deploy-roles-logs-e-alertas` | `permissions.tf` | Roles com o prefixo do pipeline, logs, máquina de estados, SNS, regras de evento, alarmes |
+| Política `...-deploy-roles-logs-e-alertas` | `permissions.tf` | Roles com o prefixo do pipeline (criar só com o limite; entregar só ao Glue, ao Step Functions e ao Redshift), logs, máquina de estados, SNS, regras de evento, alarmes |
 | Política `...-deploy-governanca` | `governance.tf` | Lake Formation e otimizador de tabelas |
 | Política `...-deploy-seguranca-e-monitoramento` | `permissions_security.tf` | Painel, bucket de auditoria, trilha, Macie, GuardDuty |
 | Política `...-deploy-consumo` | `permissions.tf` | Redshift Serverless de consumo: namespace, workgroup e limite de uso; leitura da rede do workgroup; concessão de KMS só para serviço da AWS; executar e acompanhar SQL pela Data API (os esquemas externos). Como criou o namespace, a role de deploy é superusuária do banco de consumo e consegue consultar o que os esquemas externos expõem |
@@ -60,13 +62,15 @@ Limites conhecidos:
 - As negações da role de deploy evitam acidente, não ataque: ela administra o bucket e o catálogo pelo Terraform e implanta o código dos jobs que leem o dado. O controle é quem faz o merge na `main`, com o plano à vista, e a conferência da esteira contra homologação.
 - A role de deploy é administradora do Lake Formation e poderia conceder a si mesma a leitura de qualquer tabela. Vale o mesmo controle.
 - As ações de KMS da role de deploy valem para qualquer chave da conta, porque criar chave não aceita restrição por nome. A conta é dedicada ao pipeline.
+- A role de deploy é superusuária do banco do Redshift de consumo, por ter criado o namespace. Não há senha de administrador; por esse caminho ela consegue consultar o que os esquemas externos expõem (a gold e o controle). Vale o mesmo controle.
 
 ### Chave KMS
 
 | Recurso | Onde está no código | Para quê |
 |---|---|---|
-| Chave do domínio e apelido `alias/saldo-contrato-<ambiente>` | `infra/pipeline/storage.tf` | Cifra os buckets de dados e de artefatos, os grupos de log e o tópico de alertas. Rotação ligada; janela de exclusão de 30 dias |
+| Chave do domínio e apelido `alias/saldo-contrato-<ambiente>` | `infra/pipeline/storage.tf` | Cifra os buckets de dados e de artefatos, os grupos de log, o tópico de alertas e o namespace do Redshift de consumo (`consumption.tf`). Rotação ligada; janela de exclusão de 30 dias |
 | Política da chave | `infra/pipeline/storage.tf` | Administração pela conta; uso pelo CloudWatch Logs da região; `Decrypt` e `GenerateDataKey*` para EventBridge e CloudWatch (publicar no tópico cifrado) |
+| Concessões (grants) ao Redshift | Criadas pelo próprio serviço; permissão em `infra/bootstrap/permissions.tf` (`ChaveDoDominioNoRedshift`) | O Redshift acessa a chave por concessões feitas em nome de quem cria o namespace. A role de deploy só tem `kms:CreateGrant` para concessão pedida por serviço da AWS (`kms:GrantIsForAWSResource`) |
 | Concessão (grant) ao Macie | `infra/pipeline/security.tf` | Só `Decrypt`, só com `habilitar_macie = true` |
 
 O bucket do estado usa a chave gerenciada pela AWS (`aws/s3`), sem custo fixo de chave. O bucket de auditoria, se ligado, usa SSE-S3 de propósito: quem tem a chave do domínio não deve ser quem protege a trilha.
@@ -113,18 +117,21 @@ Permissão nova em role: a menor possível, com o motivo no comentário, e teste
 
 | Item | Situação |
 |---|---|
-| Base (provedor OIDC, role de deploy, cinco políticas, limite) | Aplicada à mão nas contas de homologação e de produção. A quinta política (Redshift de consumo) e as correções mais recentes do limite só estão em homologação |
+| Base (provedor OIDC, role de deploy, cinco políticas, limite) | Aplicada à mão nas contas de homologação e de produção. A quinta política (`...-deploy-consumo`) e as correções recentes do limite (linhagem e estatísticas de coluna) só estão aplicadas em homologação |
 | Entrada por OIDC | Exercitada: a esteira implantou nas duas contas. A confiança usa a identificação imutável do repositório |
-| Roles do pipeline e chave KMS | Implantadas nas duas contas pela esteira |
-| Roles de job (bronze, silver, gold, qualidade), orquestração e avaliação | Exercitadas em homologação pelas execuções do pipeline |
-| Limite de permissões | Exercitado em homologação. Barrou a linhagem nas primeiras execuções (`glue:PostLineageEvent` estava com ARN no lugar de `*`); corrigido e reaplicado **em homologação** |
-| Base de produção | **Atrás de homologação**: faltam as duas correções do limite (linhagem e estatísticas de coluna) |
-| Role de consumo | Criada; o notebook nunca foi aberto |
-| Roles de leitura governada | Criadas; nunca assumidas para ler dado |
-| Role de estatísticas | Criada; a tarefa nunca foi executada |
+| Roles do pipeline e chave KMS | Implantadas nas duas contas pela esteira. Produção está num commit anterior e ainda não tem as roles `consumo-job` e `estatisticas` |
+| Roles de job (bronze, silver, gold) e de orquestração | Exercitadas em homologação pelas execuções do pipeline, até 32 milhões de linhas num dia |
+| Roles do job de reavaliação e da avaliação pelo serviço | Exercitadas em homologação nas primeiras medições, quando o portão ainda era um job separado |
+| Limite de permissões | Exercitado em homologação. Barrou a linhagem nas primeiras execuções (`glue:PostLineageEvent` estava com ARN no lugar de `*`); corrigido e reaplicado **em homologação**. Depois disso a linhagem declarada pelos jobs foi publicada |
+| Base de produção | **Atrás de homologação**: faltam a quinta política da role de deploy e as correções do limite (linhagem e estatísticas de coluna) |
+| Role de deploy no Redshift de consumo | Exercitada em homologação: criou o namespace e o workgroup e, como superusuária do banco, os esquemas externos `gold` e `controle` no deploy |
+| Chave do domínio no Redshift | Conferida na conta de homologação: o namespace usa a chave do domínio |
+| Role de consumo | Criada em homologação; o notebook nunca foi executado |
+| Roles de leitura governada | `leitor-contabilidade`: usada em homologação pelo Redshift de consumo, que leu a gold e o controle com ela. `leitor-auditoria`: nunca usada |
+| Role de estatísticas | Criada em homologação; a tarefa nunca foi executada |
 | Role do otimizador | Não criada (`tabelas_criadas = false`) |
 | Permissões de Macie, trilha e GuardDuty na role de deploy | Escritas como ponto de partida; os serviços nunca foram ligados |
-| Aperto das permissões da role de deploy | Os comentários do código ainda as descrevem como ponto de partida. O aperto com o IAM Access Analyzer, previsto para depois do primeiro deploy, não foi feito |
+| Aperto das permissões da role de deploy | As permissões foram exercitadas pela esteira nas duas contas; o que faltou apareceu como `AccessDenied` e entrou no código. O aperto com o IAM Access Analyzer, pelo que a role de fato chamou, não foi feito |
 
 ## O que mais o serviço oferece e não usamos
 

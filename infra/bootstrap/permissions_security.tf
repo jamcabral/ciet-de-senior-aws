@@ -3,8 +3,9 @@
 # Mesmo critério de permissions.tf: só as ações que o Terraform chama, presas ao nome ou ao
 # prefixo do pipeline onde o serviço aceita.
 #
-# PONTO DE PARTIDA, ainda não exercitado numa conta real (como permissions.tf): no primeiro apply
-# com um serviço ligado, o que faltar aparece como AccessDenied e entra aqui.
+# A parte do painel já foi exercitada pela esteira. A de Macie, trilha e GuardDuty é PONTO DE
+# PARTIDA: os três estão desligados por variável, e no primeiro apply com um deles ligado o que
+# faltar aparece como AccessDenied e entra aqui.
 #
 # A regra de eventos que leva os achados ao tópico de alertas não precisa de nada novo: tem o
 # prefixo do pipeline e já está coberta por "RegrasDeEvento" em permissions.tf.
@@ -134,7 +135,7 @@ data "aws_iam_policy_document" "deploy_seguranca" {
 }
 
 # Política gerenciada (e não embutida na role): as políticas embutidas de uma role somam no máximo
-# 10.240 caracteres, e as quatro da role de deploy passam disso. Cada gerenciada pode ter até
+# 10.240 caracteres, e as cinco da role de deploy passam disso. Cada gerenciada pode ter até
 # 6.144, e a role de deploy não consegue alterá-las (negação "NaoMexerEmPoliticasGerenciadas").
 resource "aws_iam_policy" "deploy_seguranca" {
   name        = "${local.prefixo}-deploy-seguranca-e-monitoramento"

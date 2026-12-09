@@ -37,12 +37,12 @@ Formato em `src/saldo_contrato/logging_utils.py`. Todo evento tem `ts`, `nivel`,
 | `alerta_de_qualidade` | gold, qualidade | `camada`, `regra`, `detalhe` de cada regra de alerta reprovada |
 | `dia_fechado` | gold (e qualidade, ao reavaliar a gold) | Alimenta a métrica de fechamento |
 | `linhagem_publicada` / `linhagem_nao_publicada` | bronze, silver, gold | `origens`, `destinos` / `motivo` (nível de aviso) |
-| `job_concluido` | Todos | `duracao_s`; bronze: `linhas_gravadas`, `linhas_rejeitadas`, `versao_iceberg`; silver: `linhas_silver`, `linhas_quarentena`; gold: `contratos`, `contas`, `agencias`; `regras_de_qualidade` |
+| `job_concluido` | Todos | `duracao_s`; bronze: `linhas_gravadas`, `linhas_rejeitadas`, `versao_iceberg`; silver: `linhas_silver`, `linhas_quarentena`; gold: `contratos`, `contas`, `agencias`; os três de camada: `regras_de_qualidade`; qualidade: `camada`, `regras`, `regras_reprovadas` |
 | `job_falhou` | Todos | `motivo` (até 500 caracteres), `duracao_s` |
 
 ### Filtros de métrica (namespace `SaldoContrato/<ambiente>`)
 
-Todos sobre o grupo `output`.
+São oito, todos sobre o grupo `output`, com padrão JSON (por exemplo, `{ $.evento = "dia_fechado" }`). O padrão JSON só casa um evento de log que seja um único objeto JSON: ver a limitação conhecida em "Situação".
 
 | Filtro | Métrica | De onde vem | Arquivo |
 |---|---|---|---|
@@ -65,7 +65,7 @@ Todos sobre o grupo `output`.
 
 ### Alarmes
 
-Todos notificam o tópico de alertas ([eventbridge-sns.md](eventbridge-sns.md)) e tratam ausência de dado como normal, salvo o primeiro.
+São oito. Todos notificam o tópico de alertas ([eventbridge-sns.md](eventbridge-sns.md)) e tratam ausência de dado como normal, salvo o primeiro. Todos dependem de métrica extraída do log.
 
 | Alarme | Dispara quando | Arquivo |
 |---|---|---|
@@ -132,7 +132,7 @@ filter evento = "job_concluido"
 | sort ts desc
 ```
 
-Quanto do tempo do job foi o portão de qualidade (`escritas_concluidas` marca o fim do trabalho; `job_concluido`, o fim do job; a diferença entre os dois é o portão):
+Quanto do tempo do job foi o portão de qualidade (`escritas_concluidas` marca o fim do trabalho; `job_concluido`, o fim do job; a diferença entre os dois é o portão, mais a publicação da linhagem):
 
 ```
 filter evento in ["escritas_concluidas", "job_concluido"]
@@ -155,6 +155,14 @@ filter evento in ["alerta_de_qualidade", "linhagem_nao_publicada"]
 | sort ts desc
 ```
 
+Se um evento esperado não aparecer numa consulta por campo, ele pode ter sido entregue junto com outro no mesmo evento de log (limitação em "Situação"; o efeito sobre as consultas por campo não foi conferido). A busca por texto não depende do formato:
+
+```
+filter @message like /dia_fechado/
+| fields @timestamp, @message
+| sort @timestamp desc
+```
+
 Pela CLI:
 
 ```bash
@@ -169,14 +177,27 @@ aws logs get-query-results --query-id <id da consulta> --profile <perfil>
 | Item | Situação |
 |---|---|
 | Grupos de log, filtros, alarmes e painel | Implantados em homologação e em produção |
-| Painel com dados | Visto em homologação depois das execuções de 1 milhão e 10 milhões de linhas fictícias: volume por camada, tempo e resultado do fechamento, regras de qualidade, duração dos jobs. Imagens em [`../observability.md`](../observability.md) |
+| Painel com dados | Visto em homologação em 2026-12-08, depois das execuções de 1 milhão e 10 milhões de linhas fictícias: volume por camada, tempo e resultado do fechamento, regras de qualidade, duração dos jobs. Imagens em [`../observability.md`](../observability.md). Depois das execuções de 32 milhões de linhas o painel não foi conferido de novo nesta revisão |
 | Alarme `variacao-de-volume` | **Visto em ALARM** em homologação, em 2026-12-08, quando o volume passou de 1 milhão para 10 milhões entre dois dias seguidos |
-| Demais alarmes | Implantados. As fontes não registram nenhum deles disparando |
+| Demais alarmes | Implantados. Não há registro de nenhum deles disparando; o estado atual não foi conferido nesta revisão |
 | Alarme `sem-fechamento` | Existe e não notifica em nenhum ambiente |
-| E-mail de um alarme | **Chegada não confirmada** |
-| Local dos logs (`output` para a saída padrão) | O código registra como "a confirmar no 6.1". As métricas extraídas desse grupo apareceram no painel de homologação |
+| E-mail de um alarme | O SNS registra 5 mensagens publicadas no tópico de homologação e 1 notificação entregue ao e-mail, sem falha de entrega (métricas `NumberOfNotificationsDelivered` e `NumberOfNotificationsFailed`, 2026-12-09). A leitura na caixa de entrada não foi conferida |
+| Local dos logs (`output` para a saída padrão) | Confirmado em homologação, no Glue 6.1: o log JSON dos jobs chega ao grupo `output` e os filtros de métrica o leem |
 | Nomes e dimensões das métricas do Glue e do Glue Data Quality | Vêm da documentação; as dimensões do Glue Data Quality não são listadas nela, por isso o gráfico busca pelo nome da métrica |
 | Produção | Recursos implantados; sem dados, porque nenhum job rodou |
+
+### Limitação conhecida dos filtros de métrica (não corrigida)
+
+**O que é.** A entrega de log do Glue às vezes junta num único evento do CloudWatch duas linhas JSON que o job escreveu no mesmo instante. O filtro de métrica com padrão JSON só casa um evento que seja um único objeto JSON; o evento fundido não casa e o ponto da métrica se perde.
+
+**Quanto.** Em homologação, 4 de 155 eventos em 30 horas, sempre no fim do job. Pontos perdidos vistos: `ContratosGold` e `DuracaoDoJob` das duas últimas execuções da gold e, uma vez, `DiaFechado`.
+
+| Efeito | Detalhe |
+|---|---|
+| **Afetado** | As oito métricas do namespace `SaldoContrato/<ambiente>`, quando o evento de origem é entregue fundido. Com isso, os gráficos do painel que as mostram (dias fechados, volume do dia por camada, duração de cada job, fração em quarentena) e os alarmes que as avaliam podem ficar sem um ponto. Nos sete alarmes de aviso, sem o ponto o alarme não dispara (a ausência de dado é tratada como normal). No `sem-fechamento`, um `DiaFechado` perdido conta como hora sem fechamento; esse alarme não notifica em nenhum ambiente |
+| **Não afetado** | O evento em si, que continua no log. A tabela `controle.fechamento_diario`, que é a referência de dia fechado. Os alertas de falha (job, qualidade reprovada, execução do fechamento), que não dependem do log: vêm de eventos dos serviços no EventBridge ([eventbridge-sns.md](eventbridge-sns.md)). As métricas publicadas pelos serviços (`Glue`, `AWS/States`, `Glue Data Quality`) |
+
+**Enquanto não é corrigido.** Um ponto ausente no painel não prova que o job não rodou nem que o dia não fechou. Confirmar pela tabela de controle, pelo log (busca por texto, acima) ou pela execução no Glue e no Step Functions. Nenhuma correção está implementada.
 
 ## O que mais o serviço oferece e não usamos
 
@@ -184,7 +205,8 @@ Nenhum item abaixo está implementado.
 
 - **Detecção de anomalias em métrica (alarme por banda):** no lugar do limite fixo de 50% de variação de volume. Para as estatísticas de qualidade, a detecção é a do Glue Data Quality.
 - **Alarmes compostos:** juntar vários alarmes num só aviso por dia.
-- **Embedded Metric Format:** o job publicaria a métrica direto no log, sem filtro de métrica. Os filtros bastam e não exigem código.
+- **Embedded Metric Format:** o job escreveria a métrica no próprio log, sem filtro de métrica. Depende da mesma entrega de log; não foi avaliado contra a limitação descrita em "Situação".
+- **Publicação direta de métrica pelo job (`PutMetricData`):** não dependeria da entrega do log. Hoje as roles dos jobs só podem publicar nos namespaces `Glue` e `Glue Data Quality`, e o código dos jobs não chama `PutMetricData`.
 - **Consultas salvas e widgets do Logs Insights no painel:** as consultas acima ficam só neste documento.
 - **Filtros de assinatura (subscription filters):** enviar o log para outro destino em tempo real.
 - **Monitoramento contínuo do Glue (`--enable-continuous-cloudwatch-log`):** log do driver em tempo real; não ligado.

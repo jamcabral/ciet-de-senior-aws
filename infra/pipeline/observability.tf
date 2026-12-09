@@ -1,4 +1,4 @@
-# Logs dos jobs. A partir do Glue 5.0 (a confirmar no 6.1, no deploy), a saída padrão do script (onde vai o log JSON dos jobs) cai em
+# Logs dos jobs. A partir do Glue 5.0 (confirmado no 6.1, em homologação), a saída padrão do script (onde vai o log JSON dos jobs) cai em
 # "<prefixo>/output", e os logs do Spark e do sistema em "<prefixo>/error". O prefixo é passado
 # ao job em --custom-logGroup-prefix (jobs.tf). Criados aqui para terem retenção e criptografia.
 locals {
@@ -65,7 +65,7 @@ resource "aws_cloudwatch_event_target" "job_falhou" {
   arn  = aws_sns_topic.alertas.arn
 }
 
-# 2) SLA: o dia fecha quando a avaliação de qualidade da gold aprova; o job de qualidade
+# 2) SLA: o dia fecha quando a avaliação de qualidade da gold aprova; o job da gold
 #    registra então o evento "dia_fechado" no log. O filtro conta esses
 #    eventos por hora; o alarme dispara com 26 horas seguidas sem nenhum dia fechado (um dia
 #    mais duas horas de tolerância para variação do horário de término).
@@ -177,8 +177,9 @@ resource "aws_cloudwatch_metric_alarm" "linhas_rejeitadas" {
 #   - silver (silver.lancamento): regras do contrato de dados. Reprovada, a gold não roda.
 #   - gold (gold.saldo_contrato_diario): chave, completude e coerência do movimento. Reprovada, o
 #     dia não fecha.
-# Quem pede a avaliação e registra o portão na tabela de controle é o job "<prefixo>-qualidade"
-# (jobs/quality_job.py), chamado depois de cada camada pelo orquestrador.
+# Quem avalia e registra o portão na tabela de controle é o job de cada camada, no fim dele
+# (quality_gate.portao_da_camada). O job "<prefixo>-qualidade" (jobs/quality_job.py) só reavalia
+# uma camada à mão.
 #
 # As regras ficam em arquivos, dentro do pacote Python: são os mesmos arquivos que a
 # demonstração local e os testes avaliam (src/saldo_contrato/dqdl.py). A separação entre
@@ -205,7 +206,7 @@ locals {
   }
   # Regras de alerta: avaliadas junto com as da camada, avisam por e-mail e não bloqueiam o dia.
   camadas_com_alerta = {
-    gold = "gold.saldo_contrato_diario: contratos por conta (contas fora da curva e média fora de 3 a 5). Só alerta"
+    gold = "gold.saldo_conta_diario: contratos por conta (contas fora da curva e média fora de 3 a 5). Só alerta"
   }
 }
 

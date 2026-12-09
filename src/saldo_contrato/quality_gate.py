@@ -187,11 +187,16 @@ def avaliar_no_job(
     resultado = transform(_do_dia(spark, camada, dia), dqdl.ler_regras(camada), contexto)
     alertas = []
     if camada in dqdl.CAMADAS_COM_ALERTA:
-        alertas = transform(
-            _do_dia(spark, camada, dia, alerta=True),
-            dqdl.ler_regras(camada, alerta=True),
-            contexto + SUFIXO_ALERTA,
-        )
+        try:
+            alertas = transform(
+                _do_dia(spark, camada, dia, alerta=True),
+                dqdl.ler_regras(camada, alerta=True),
+                contexto + SUFIXO_ALERTA,
+            )
+        except Exception as erro:
+            # Como no caminho por catálogo: a avaliação de alerta que não termina não bloqueia o
+            # dia, vira ela mesma um alerta.
+            alertas = [(contexto + SUFIXO_ALERTA, False, str(erro)[:500])]
     if not resultado:
         raise QualidadeReprovada(f"A avaliação da {camada} no job não trouxe nenhuma regra.")
     return resultado, alertas

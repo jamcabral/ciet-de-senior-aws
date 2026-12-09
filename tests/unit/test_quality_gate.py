@@ -173,6 +173,24 @@ def test_no_job_avalia_o_dia_com_as_regras_do_pacote_e_separa_os_alertas(spark, 
     assert resultado == [("RowCount > 0", True, "")] and alertas == [("RowCount > 0", False, "")]
 
 
+def test_no_job_avaliacao_de_alerta_que_falha_vira_alerta_e_nao_bloqueia(spark, monkeypatch):
+    """Motor transform: se a avaliação das regras de alerta levanta erro, o dia não é bloqueado."""
+    spark.createDataFrame(
+        [("2026-08-20", "a", "a-1")], "dia STRING, id_conta STRING, id_contrato STRING"
+    ).selectExpr("cast(dia as date) as dt_referencia", "id_conta", "id_contrato").createOrReplaceTempView("t")
+    monkeypatch.setattr(quality_gate, "nome_tabela", lambda camada, tabela: "t")
+
+    def transform(do_dia, regras, contexto):
+        if contexto.endswith("-alerta"):
+            raise RuntimeError("serviço indisponível")
+        return [("RowCount > 0", True, "")]
+
+    dia = date(2026, 8, 20)
+    resultado, alertas = quality_gate.avaliar_no_job(spark, "gold", dia, "ctx", transform=transform)
+    assert resultado == [("RowCount > 0", True, "")]
+    assert alertas == [("ctx-alerta", False, "serviço indisponível")]
+
+
 def test_no_job_sem_nenhuma_regra_avaliada_reprova(spark, monkeypatch):
     spark.createDataFrame([("2026-08-20",)], "dia STRING").selectExpr(
         "cast(dia as date) as dt_processamento"

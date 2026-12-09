@@ -1,6 +1,6 @@
 """Controle de etapas concluídas por dia.
 
-A silver grava 4 tabelas (3 do dia e o domínio COSIF) e a gold 4, cada uma num commit próprio:
+A silver grava 6 tabelas (3 do dia, o domínio COSIF e as 2 de ids) e a gold 4, cada uma num commit próprio:
 não existe transação que cubra todas. O controle resolve o que importa:
 
 - Cada etapa grava a linha "concluída" do dia por último, depois de todas as suas tabelas e

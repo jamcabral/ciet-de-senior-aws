@@ -24,7 +24,7 @@ A regra de negócio, a idempotência (cada job substitui o dia inteiro num commi
 | `--job-bookmark-option job-bookmark-enable` | `jobs.tf` | Bookmarks ligados (ver abaixo) |
 | `--enable-spark-ui` e `--spark-event-logs-path` | `jobs.tf`, variável `registrar_eventos_spark` | Registro de eventos do Spark em `spark-logs/` no bucket de artefatos. Ligado em homologação, desligado por padrão |
 | `--enable-metrics`, `--enable-observability-metrics`, `--custom-logGroup-prefix` | `jobs.tf` | Métricas e logs: ver [cloudwatch.md](cloudwatch.md) |
-| Parâmetros por job | `jobs.tf` (`argumentos_do_job`) | bronze: `--caminho_origem`, `--formato_origem`, `--limite_rejeitadas`; silver: `--caminho_cosif`, `--limite_quarentena`, `--baldes_de_id`; qualidade: `--role_qualidade`, `--workers_avaliacao`, `--motor_qualidade`. `--dt_processamento` é passado a cada execução |
+| Parâmetros por job | `jobs.tf` (`argumentos_comuns`, `argumentos_do_job`) | Todos: `--ambiente aws`, `--warehouse`, `--prefixo_regras` (nome sob o qual o portão publica o resultado). bronze: `--caminho_origem`, `--formato_origem` (`csv` por padrão nos dois ambientes), `--limite_rejeitadas`; silver: `--caminho_cosif`, `--limite_quarentena`, `--baldes_de_id`; qualidade: `--role_qualidade`, `--workers_avaliacao`, `--motor_qualidade`. `--dt_processamento` é passado a cada execução (e `--camada`, no job de reavaliação) |
 | `spark.sql.shuffle.partitions`, alvo de 128 MB por partição no AQE | `jobs.tf` | O AQE só junta partições; o valor por job tem de comportar o volume |
 | Tabela de sistema `job_runs` | `infra/bootstrap/README.md` (passo 7, comando manual, uma vez por conta) | Histórico das execuções consultável por SQL |
 
@@ -34,14 +34,16 @@ Dimensionamento por ambiente:
 |---|---|---|
 | bronze | G.1X, teto de 4 workers, 32 partições de shuffle | G.1X, teto de 20, 400 partições |
 | silver | G.1X, teto de 4, 96 partições | G.2X, teto de 20, 2.000 partições |
-| gold | G.1X, teto de 4, 32 partições | G.2X, teto de 10, 800 partições |
+| gold | G.1X, teto de 4, 32 partições | G.2X, teto de 20, 800 partições |
 | qualidade | G.1X, teto de 4, 32 partições | G.1X, 2 workers, 8 partições |
 
-O dimensionamento de produção é estimativa para cerca de 300 milhões de lançamentos por dia, a calibrar com teste de carga. O de homologação foi escolhido para o teste de 32 milhões de linhas.
+A tabela mostra o que está no código. Produção está implantada num commit anterior e recebe estes valores na próxima promoção para a `main`.
+
+O dimensionamento de produção é estimativa para cerca de 300 milhões de lançamentos por dia, feita a partir das medições de homologação (até 32 milhões de linhas num dia) e a confirmar com teste de carga. O teto da gold em produção é 20 workers porque ela cresce com o número de contratos com saldo, não com as linhas do dia. O de homologação foi escolhido para o teste de 32 milhões de linhas.
 
 **FLEX e STANDARD.** STANDARD usa máquinas dedicadas e começa na hora: é o de produção, que tem janela de fechamento. FLEX usa capacidade ociosa, com tarifa menor; pode demorar a começar e ser interrompido e retomado. Tarifas de São Paulo (API de preços da AWS, 2026-12-08): US$ 0,483 por DPU-hora (padrão, Glue 6.0 em diante) e US$ 0,315 (FLEX).
 
-**Bookmarks.** Ficam ligados para o estado de cada execução ficar registrado no serviço. Não mudam o que os jobs leem: o bookmark só acompanha leituras feitas pela API do Glue (DynamicFrame com `transformation_ctx`, entre `job.init` e `job.commit`), e os jobs leem por DataFrame do Spark e por tabela Iceberg. A carga é um conjunto de arquivos por dia, e reprocessar um dia tem de reler o arquivo, o que um bookmark ativo impediria. Passam a fazer sentido com mais de uma entrega por dia.
+**Bookmarks.** Ficam ligados por decisão (usar o recurso nativo do serviço), mas hoje não registram nem alteram nada: os jobs não chamam `job.init` nem `job.commit`. Não mudam o que os jobs leem: o bookmark só acompanha leituras feitas pela API do Glue (DynamicFrame com `transformation_ctx`, entre `job.init` e `job.commit`), e os jobs leem por DataFrame do Spark e por tabela Iceberg. A carga é um conjunto de arquivos por dia, e reprocessar um dia tem de reler o arquivo, o que um bookmark ativo impediria. Passam a fazer sentido com mais de uma entrega por dia.
 
 **Nova tentativa.** O Glue repete o job de camada uma vez, em outra execução (`PreviousRunId` aponta para a primeira). Como o portão está dentro do job, uma regra reprovada também custa a reexecução antes de a falha ser definitiva. O orquestrador não repete; só acompanha a nova tentativa.
 
@@ -89,11 +91,13 @@ aws glue get-system-table --system-table-type GLUE_JOB_RUNS --profile <perfil>  
 SELECT * FROM "s3tablescatalog/aws-glue"."metadata"."job_runs" LIMIT 100
 ```
 
+O catálogo `s3tablescatalog/aws-glue` só aparece depois da integração do S3 Tables com o Glue Data Catalog (`infra/bootstrap/README.md`, passo 7). Esta consulta ainda não foi executada em nenhuma conta.
+
 Antes de redisparar um job que falhou, confira se a nova tentativa do Glue ainda está rodando: um disparo novo falha por limite de execuções simultâneas.
 
 ## Situação
 
-Executado em homologação, no Glue 6.1, FLEX, com dados fictícios (`scripts/generate_synthetic_data.py`):
+Executado em homologação, no Glue 6.1, com dados fictícios (`scripts/generate_synthetic_data.py`). Dias fechados: 2026-12-07 a 2026-12-11. Da quarta linha em diante, o desenho é o atual (três jobs com o portão dentro), em FLEX, com teto de 4 workers G.1X.
 
 | Execução | Resultado medido |
 |---|---|
@@ -101,22 +105,34 @@ Executado em homologação, no Glue 6.1, FLEX, com dados fictícios (`scripts/ge
 | 10 milhões, portão em job separado pelo transform, FLEX, 2 workers | 1.314 DPU-s nos jobs de dados; 1.285 DPU-s nos portões |
 | 10 milhões, FLEX, teto de 4 workers, portão ainda em job separado | 1.794 DPU-s nos jobs de dados; 1.070 DPU-s nos portões. O teto de 4 encareceu sem acelerar |
 | 10 milhões, três jobs com o portão dentro (desenho atual), teto de 4 | Sucesso em 19 min 14 s. bronze 208 s / 611 DPU-s; silver 476 s / 1.448; gold 334 s / 1.092. Total 3.151 DPU-s. Mais rápido que o desenho anterior (26 min), não mais barato |
-| 32 milhões, três jobs, teto de 4 | Sucesso em 54 min. bronze 329 s / 1.102 DPU-s; silver 1.693 s / 6.145; gold 1.043 s / 2.954. Total 10.201 DPU-s (2,83 DPU-hora; US$ 0,89 em FLEX). 32.000.000 lidas, 29.468.031 válidas, 2.531.969 em quarentena (7,9%). Dia fechado |
+| 32 milhões, primeira execução, antes da correção de desempenho | Sucesso em 54 min. bronze 329 s / 1.102 DPU-s; silver 1.693 s / 6.145; gold 1.043 s / 2.954. Total 10.201 DPU-s (2,83 DPU-hora; US$ 0,89 em FLEX). 32.000.000 lidas, 29.468.031 válidas, 2.531.969 em quarentena (7,9%). Dia fechado |
+| 32 milhões (dia 2026-12-09, reprocesso de um dia já fechado), depois da correção | Execução em cerca de 29 min (26 min somando os três jobs). bronze 209 s / 661 DPU-s (portão: 43 s); silver 695 s / 2.214 (portão: 204 s); gold 654 s / 2.172 (portão: 267 s). Total 5.047 DPU-s (US$ 0,44 em FLEX). Regras aprovadas: 6, 15 e 12. Mesmos números da primeira execução |
+| 200 mil linhas, origem em Parquet particionado (dia 2026-12-10) | Dia fechado. bronze 157 s / 230 DPU-s; silver 227 s / 509; gold 616 s / 2.172 |
+| 200 mil linhas, CSV, disparado pela DAG no Airflow local (dia 2026-12-11) | Dia fechado em 14 min 28 s. bronze 121 s / 262 DPU-s; silver 159 s / 322; gold 525 s / 1.663. Total 2.247 DPU-s |
 
-O que essas execuções confirmaram: jobs gravando e lendo Iceberg V3 pelo Glue Data Catalog; leitura do landing por dia e por agência; execução FLEX; a tabela de ids em baldes rodando na AWS (carga inicial, cruzamento, exclusão e acréscimo).
+O que essas execuções confirmaram:
+
+- Jobs gravando e lendo Iceberg V3 pelo Glue Data Catalog; leitura do landing por dia e por agência; execução FLEX.
+- **Unicidade global na AWS:** a tabela de ids em baldes rodou na conta (carga inicial, cruzamento, exclusão e acréscimo). A configuração do cruzamento por baldes vale só durante o cruzamento.
+- **Correção de desempenho.** Na primeira execução de 32 milhões, os portões somaram 1.739 s contra 1.326 s de trabalho. Causa vista no registro de eventos do Spark: a configuração de *storage-partitioned join*, ligada na sessão inteira, fazia cada partição de tabela Iceberg ser lida por uma tarefa só. Com a configuração só no cruzamento dos ids, os mesmos 32 milhões caíram de 10.201 para 5.047 DPU-s e de 54 para cerca de 29 minutos.
+- **Idempotência na AWS.** A repetição reprocessou um dia já fechado e deu os mesmos números: 29.468.031 linhas válidas, 2.531.969 em quarentena, 484.621 ids duplicados; totais de controle sem divergência.
+- **Origem em Parquet na AWS:** pasta `dt_processamento=AAAA-MM-DD/`, dia fechado.
+- **No intervalo medido, a gold custa pelo número de contratos, não pelas linhas do dia.** Com os mesmos 27,8 milhões de contratos, foram 2.172 DPU-s no dia de 32 milhões de transações e 2.172 e 1.663 DPU-s nos dois dias de 200 mil, porque a partição diária do saldo traz todos os contratos com saldo. A diferença entre 1.663 e 2.172 é a variação entre execuções.
+- **Linhagem declarada pelos jobs:** os três registraram `linhagem_publicada` ([glue-data-catalog.md](glue-data-catalog.md)).
 
 O que ainda está pendente ou nunca foi exercitado:
 
 | Item | Situação |
 |---|---|
-| Produção | Jobs implantados; **nenhum rodou**. Produção está atrás de homologação: as mudanças mais recentes ainda não foram promovidas |
-| Correção de desempenho medida no teste de 32 milhões | No teste, os portões somaram 1.739 s contra 1.326 s de trabalho. Causa vista no registro de eventos do Spark: a configuração de *storage-partitioned join*, ligada na sessão inteira, fazia cada partição de tabela Iceberg ser lida por uma tarefa só. A configuração passou a valer só durante o cruzamento dos ids, com teste local. **Falta medir de novo na conta** |
-| Nova tentativa do Glue (`max_retries = 1`) | Configurada. As fontes não registram uma execução em que ela tenha ocorrido na conta |
+| Produção | Jobs implantados; **nenhum rodou**. Produção está num commit anterior ao de homologação |
+| Nova tentativa do Glue (`max_retries = 1`) | Configurada. Não há registro de uma execução em que ela tenha ocorrido na conta |
 | Bookmarks | Ligados; por desenho não alteram a leitura. Não há comportamento a validar |
-| Tabela de sistema `job_runs` | Ligada e ACTIVE em homologação; **ainda não consultada por SQL**. Não ligada em produção |
-| Origem em Parquet (`--formato_origem parquet`) | Escrita e testada localmente; não exercitada na conta |
+| Tabela de sistema `job_runs` | Ligada e ACTIVE em homologação; **ainda não consultada por SQL**. Segundo o guia da base (`infra/bootstrap/README.md`, passo 7), a consulta por SQL exige antes integrar o S3 Tables ao Glue Data Catalog, uma vez por conta e região, e essa integração não foi feita em homologação. Não ligada em produção |
+| Formato de origem no Terraform | `formato_origem` é `csv` nos dois ambientes. A execução em Parquet de homologação está medida acima; como o formato foi informado nela não foi conferido nesta revisão |
 | Dimensionamento de produção e volume do enunciado | Estimativa. O maior volume medido é 32 milhões de linhas num dia |
 | Classe STANDARD | É a de produção. O desenho atual (portão dentro do job) só foi medido em FLEX |
+| Métricas extraídas do log no fim do job | Pontos de `ContratosGold` e `DuracaoDoJob` da gold se perderam em duas execuções. É a limitação conhecida dos filtros de métrica, não corrigida; o evento continua no log ([cloudwatch.md](cloudwatch.md)) |
+| Notebook de consumo | Nunca executado na AWS; as estatísticas de coluna foram geradas para uma tabela da gold ([glue-data-catalog.md](glue-data-catalog.md), [consumo-redshift-athena.md](consumo-redshift-athena.md)) |
 
 ## O que mais o serviço oferece e não usamos
 

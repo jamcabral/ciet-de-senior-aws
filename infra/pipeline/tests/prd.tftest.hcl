@@ -22,7 +22,9 @@ mock_provider "aws" {
 run "producao" {
   command = plan
 
-  # Redshift de consumo em produção: o corte por linhas lidas deixa passar um dia inteiro da gold.
+  # Redshift de consumo em produção: o corte por linhas lidas é dimensionado para um dia inteiro da
+  # gold. (Nas provas em homologação ele não interrompeu leitura do lake; quem protege o custo é o
+  # tempo máximo e o limite mensal.)
   assert {
     condition     = one([for p in aws_redshiftserverless_workgroup.consumo[0].config_parameter : p.parameter_value if p.parameter_key == "max_scan_row_count"]) == "500000000"
     error_message = "Em produção, o corte por linhas lidas é de 500 milhões (um dia do saldo por contrato tem 240 a 400 milhões)."
@@ -62,6 +64,13 @@ run "producao" {
   assert {
     condition     = aws_glue_job.job["silver"].worker_type == "G.2X" && aws_glue_job.job["silver"].number_of_workers == 20
     error_message = "Em prd a silver usa o dimensionamento de produção."
+  }
+
+  # No intervalo medido em hml, a gold é dominada pelo número de contratos com saldo, não pelas
+  # linhas do dia.
+  assert {
+    condition     = aws_glue_job.job["gold"].worker_type == "G.2X" && aws_glue_job.job["gold"].number_of_workers == 20
+    error_message = "Em prd a gold tem teto de 20 workers G.2X."
   }
 
   # O job de qualidade monta o nome das regras como <prefixo>-<camada>.

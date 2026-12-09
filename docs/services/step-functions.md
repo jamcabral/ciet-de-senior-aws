@@ -85,9 +85,10 @@ Cuidados:
 | Item | Situação |
 |---|---|
 | Máquina de estados, role e regra de aviso | Implantadas em homologação e em produção |
-| Caminho de sucesso (três jobs, dia fechado) | Executado em homologação, com dados fictícios: 10 milhões de linhas em 19 min 14 s e 32 milhões em 54 min, as duas com sucesso |
-| Métricas no painel (execuções por resultado e tempo da execução) | Vistas no painel de homologação |
-| Ramo da nova tentativa do Glue | Testado localmente, com o Glue simulado e a definição interpretada. **As fontes não registram esse ramo percorrido na conta** |
+| Caminho de sucesso (três jobs, dia fechado) | Executado em homologação, com dados fictícios; a máquina de estados foi usada nas execuções medidas, menos a do dia 2026-12-11, disparada pela DAG no Airflow local. Com o desenho atual: 10 milhões de linhas em 19 min 14 s; 32 milhões em 54 min na primeira execução e, depois da correção de desempenho, com a execução em cerca de 29 min; 200 mil linhas com origem em Parquet, dia fechado. Cinco dias fechados: 2026-12-07 a 2026-12-11 |
+| Reprocesso de um dia já fechado | Executado em homologação: a repetição dos 32 milhões refez o dia e chegou aos mesmos números |
+| Métricas no painel (execuções por resultado e tempo da execução) | Vistas no painel de homologação em 2026-12-08. São publicadas pelo serviço e não dependem do log dos jobs |
+| Ramo da nova tentativa do Glue | Testado localmente, com o Glue simulado e a definição interpretada. **Não há registro desse ramo percorrido na conta** |
 | Aviso de fechamento sem sucesso | Regra implantada. **Não há registro de o e-mail ter chegado** |
 | Limite de 4 horas | Configurado; nunca atingido |
 | Produção | Implantada; nenhuma execução |

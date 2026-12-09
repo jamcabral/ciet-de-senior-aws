@@ -11,8 +11,8 @@ warehouse_expiracao_dias = 7
 # tarifa menor. Produção fica em STANDARD (o padrão), por causa da janela de fechamento.
 classe_de_execucao = "FLEX"
 
-# Portão de qualidade pelo transform do Glue Data Quality, dentro do job (em medição: comparar
-# custo e tempo com o modo catalogo antes de levar a produção).
+# Modo do job de reavaliação avulsa (qualidade): pelo transform do Glue Data Quality, dentro do
+# job. Os jobs de camada usam sempre o transform, no fim do próprio job.
 motor_qualidade = "transform"
 
 # Dimensionamento para o teste de 32 milhões de linhas por dia (32 arquivos, ~5 GB de CSV).
@@ -30,8 +30,8 @@ jobs = {
 # spark-logs/ no bucket de artefatos.
 registrar_eventos_spark = true
 
-# Avaliação do Glue Data Quality sobre a amostra (66 mil linhas por dia): o mínimo de workers
-# basta. O padrão do serviço (5) pagaria mais que o dobro.
+# Workers da avaliação pedida ao serviço no modo catalogo (sem efeito no modo transform, o de
+# hml): o mínimo basta. O padrão do serviço (5) pagaria mais que o dobro.
 workers_avaliacao = 2
 
 # Consumo por SQL: Redshift Serverless com capacidade fixa de 4 RPUs, no máximo 750 s por consulta

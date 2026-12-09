@@ -1,7 +1,7 @@
 # Orquestração na AWS, por AWS Step Functions: a mesma sequência da DAG do Airflow
 # (dags/fin_saldo_contrato_diario.py), para rodar o fechamento de um dia sem um ambiente MWAA.
 #
-#   bronze -> qualidade da bronze -> silver -> qualidade da silver -> gold -> qualidade da gold
+#   bronze -> silver -> gold (cada job termina no portão de qualidade da sua camada)
 #
 # Sem agendamento: a execução é disparada à mão (console ou CLI), com o dia na entrada:
 #   {"dt_processamento": "2026-08-20"}

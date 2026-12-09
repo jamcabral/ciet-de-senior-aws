@@ -13,7 +13,7 @@
 #
 # Limite conhecido: um administrador do Lake Formation pode conceder a si mesmo a leitura de
 # qualquer tabela. Vale o que já vale para o restante das permissões da role de deploy: a
-# barreira contra mudança maliciosa é a aprovação humana antes do apply em produção.
+# barreira contra mudança maliciosa é o merge na main e a conferência da esteira contra hml.
 variable "administradores_lake_formation" {
   description = "ARNs de usuários ou roles que continuam administradores do Lake Formation, além da role de deploy."
   type        = list(string)
@@ -37,7 +37,7 @@ resource "aws_lakeformation_data_lake_settings" "conta" {
 }
 
 # 2) Permissões de IAM da role de deploy para o que o módulo principal cria. As ações do Lake
-#    Formation não aceitam restrição por recurso. PONTO DE PARTIDA, nunca exercitado numa conta.
+#    Formation não aceitam restrição por recurso. Exercitado pela esteira nas duas contas.
 data "aws_iam_policy_document" "deploy_governanca" {
   statement {
     sid = "LakeFormationDoPipeline"
@@ -81,7 +81,7 @@ data "aws_iam_policy_document" "deploy_governanca" {
 }
 
 # Política gerenciada (e não embutida na role): as políticas embutidas de uma role somam no máximo
-# 10.240 caracteres, e as quatro da role de deploy passam disso. Cada gerenciada pode ter até
+# 10.240 caracteres, e as cinco da role de deploy passam disso. Cada gerenciada pode ter até
 # 6.144, e a role de deploy não consegue alterá-las (negação "NaoMexerEmPoliticasGerenciadas").
 resource "aws_iam_policy" "deploy_governanca" {
   name        = "${local.prefixo}-deploy-governanca"

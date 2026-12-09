@@ -4,7 +4,7 @@
 
 Consumo é a leitura das tabelas gold por quem usa o dado. A regra para qualquer consumidor: ler só **dias fechados**, isto é, cruzar com `controle.fechamento_diario` na etapa `qualidade_gold`. Um dia invalidado mantém os dados antigos nas tabelas até ser refeito, e nada obriga o consumidor a consultar o controle.
 
-Hoje existe um caminho de consumo: um notebook Spark do AWS Glue (sessão interativa), só de leitura. O Amazon Redshift Serverless de consumo em SQL está no Terraform (`infra/pipeline/consumption.tf`), com travas de custo e com os esquemas externos `gold` e `controle` criados no próprio deploy; foi criado em homologação, e a primeira consulta ainda não foi feita. O Amazon Athena não é usado, pelos motivos abaixo.
+Hoje existe um caminho de consumo: um notebook Spark do AWS Glue (sessão interativa), só de leitura. O Amazon Redshift Serverless de consumo em SQL está no Terraform (`infra/pipeline/consumption.tf`), com travas de custo e com os esquemas externos `gold` e `controle` criados no próprio deploy; foi criado em homologação e lê a gold e o controle (provado com consultas, na tabela de situação). O Amazon Athena não é usado, pelos motivos abaixo.
 
 As tabelas são Iceberg V3, e isso restringe os motores: precisa ser um que leia V3.
 
@@ -12,7 +12,7 @@ As tabelas são Iceberg V3, e isso restringe os motores: precisa ser um que leia
 
 | Recurso | Onde está no código | Para quê |
 |---|---|---|
-| Notebook de consumo | `notebooks/consumption.ipynb` | Sessão interativa do Glue 6.1, 2 workers G.1X, encerrada após 15 minutos sem uso. Toda consulta cruza com os dias fechados |
+| Notebook de consumo | `notebooks/consumption.ipynb` | Sessão interativa do Glue 6.1, 2 workers G.1X, encerrada após 15 minutos sem uso. Toda consulta cruza com os dias fechados. Traz também o extrato de um contrato: o consolidado (uma linha por dia, da gold) e o analítico (saldo inicial, cada lançamento da silver com o sinal e saldo final), que só o notebook faz, porque o Redshift de consumo não enxerga a silver |
 | Role `saldo-contrato-<ambiente>-consumo-job` | `infra/pipeline/iam.tf` | Role da sessão: lê `silver`, `gold` e `controle`; não grava em nenhuma camada. Acesso por IAM |
 | Role `saldo-contrato-<ambiente>-estatisticas` | `infra/pipeline/governance.tf` | Gera estatísticas de coluna das tabelas de consumo, que o Redshift pede para planejar bem consultas em Iceberg: ver [glue-data-catalog.md](glue-data-catalog.md) |
 | Perfis de leitura governada | `infra/pipeline/governance.tf` | Roles para quem consome pelo Lake Formation, com restrição por etiqueta e por coluna: ver [lake-formation.md](lake-formation.md) |
@@ -31,6 +31,7 @@ O que o notebook mostra:
 | 6 | Classificação COSIF por tipo de contrato |
 | 7 | Tamanho físico das tabelas, pelas tabelas de metadados do Iceberg |
 | 8 | Latência do fechamento: quando cada etapa foi concluída |
+| 9 | Extrato de um contrato: consolidado (um dia por linha) e analítico (saldo inicial, lançamentos com o sinal e saldo final) |
 
 **Redshift Serverless.** Lê as tabelas Iceberg V3 pelo Glue Data Catalog, sem cópia: um esquema externo aponta para o database da camada, com a role de um perfil de leitura, e o Lake Formation entrega só o que a etiqueta do perfil permite. Parado, não cobra computação; cobra RPUs x segundos enquanto uma consulta roda, inclusive nas consultas ao lake, com mínimo de 60 segundos.
 
@@ -52,10 +53,12 @@ Travas de custo (todas no Terraform):
 |---|---|---|
 | Capacidade fixa (base = máximo), sem o escalonamento por IA | 4 RPUs | O custo por segundo não muda. O escalonamento por IA é o padrão dos workgroups novos desde abril de 2026 e fica desligado |
 | Tempo máximo por consulta (`max_query_execution_time`) | 750 s | Nenhuma consulta passa de 4 x 750 / 3600 x US$ 0,5976 (tarifa de São Paulo) = US$ 0,50 |
-| Linhas lidas por passo de leitura (`max_scan_row_count`) | 50 milhões em hml, 500 milhões em prd | A consulta que varre demais (o `SELECT *` sem filtro) é interrompida logo que passa do corte e custa a cobrança mínima de 60 s (US$ 0,04). O corte deixa passar um dia inteiro da maior tabela de consumo |
+| Linhas lidas por passo de leitura (`max_scan_row_count`) | 50 milhões em hml, 500 milhões em prd | **Não atuou na leitura do lake, em homologação:** três consultas sem filtro leram 65 milhões de linhas e terminaram sem interrupção. A regra fica configurada, mas não é ela que protege a leitura das tabelas Iceberg; é o tempo máximo |
 | Limite mensal de uso | 8 RPU-hora (US$ 4,78) | Ao bater, as consultas de usuário são desligadas até o mês seguinte. É um só: o serviço aceita um único limite com a ação de desligar por workgroup |
 
 Mudar o tempo máximo ou o corte de linhas recria o workgroup (cerca de dois minutos); o banco e os esquemas externos ficam no namespace e não são afetados. O serviço devolve outros nove parâmetros com valor padrão, e o Terraform ignora a lista depois da criação para não acusar uma diferença a cada deploy.
+
+O que a consulta sem filtro custou de fato: ler as 65 milhões de linhas da tabela de saldo por contrato (quatro dias) levou de 2 a 11 segundos com 4 RPUs, isto é, a cobrança mínima de 60 segundos (US$ 0,04).
 
 Nenhuma consulta é recusada antes de começar pelo custo previsto: nem o Redshift nem o Athena fazem isso. Os dois interrompem a consulta ao atingir o limite e cobram o que rodou até ali (Amazon Redshift Management Guide, "Billing for Amazon Redshift Serverless"; Amazon Athena User Guide, "Configure per-query and per-workgroup data usage controls").
 
@@ -133,14 +136,17 @@ FROM sys_serverless_usage GROUP BY 1 ORDER BY 1;
 |---|---|
 | Tabelas gold em Iceberg V3 | Gravadas em homologação, com dados fictícios. Em produção não existem: nenhum job rodou |
 | Notebook de consumo | Escrito. **Nunca aberto na conta** |
-| Role de consumo | Implantada em homologação e em produção; nunca usada |
-| Estatísticas de coluna | Role e comando prontos; **nunca executadas** |
-| Leitura por perfil governado (Lake Formation) | **Nunca exercitada** |
-| Redshift Serverless | **Criado em homologação** pela esteira: 4 RPUs fixos, 750 s e 50 milhões de linhas por consulta, limite mensal de 8 RPU-hora, chave do domínio (conferido na conta). Em produção ainda não. A criação dos esquemas externos pelo deploy ainda não rodou. **A confirmar com a primeira consulta:** a leitura da gold em Iceberg V3 pelo Lake Formation e se o corte por linhas lidas vale para tabela externa (a documentação fala em "rows in a scan step", sem distinguir) |
+| Role de consumo | Implantada em homologação; em produção entra na promoção desta versão. Nunca usada |
+| Estatísticas de coluna | Executadas em homologação em 2026-12-09, na tabela `gold.reconciliacao_agencia` (Iceberg V3): a tarefa terminou em menos de 2 minutos, com 154 DPU-s, e as estatísticas ficaram no catálogo (por exemplo, 5 dias distintos em `dt_referencia`). As outras tabelas de consumo ainda não têm estatísticas |
+| Leitura por perfil governado (Lake Formation) | Exercitada pelo Redshift, com o perfil `contabilidade`. O perfil `auditoria` nunca foi usado |
+| Redshift Serverless | **Criado e exercitado em homologação** (em produção ainda não). Conferido na conta: 4 RPUs fixos, 750 s por consulta, limite mensal de 8 RPU-hora, chave do domínio. Os esquemas externos `gold` e `controle` foram criados pelo deploy |
+| Leitura de Iceberg V3 pelo Redshift, com o perfil do Lake Formation | **Provada:** o saldo por contrato de um dia fechado, com junção no controle, devolveu 27.847.441 contratos e saldo de −17.903.016.084,35 em 5,4 segundos, os mesmos números que o job da gold registrou |
+| Corte por linhas lidas | **Não atuou:** três consultas sem filtro sobre 65.118.787 linhas (soma, contagem de distintos e função de janela) terminaram em 2,1, 7,5 e 11,1 segundos, sem interrupção |
+| Tempo máximo por consulta (750 s) | Configurado e conferido na conta. **Não provado com uma consulta real:** prová-lo custa o próprio teto (US$ 0,50) |
 | Athena | **Não usado.** As limitações acima vêm da documentação e do anúncio da AWS; não foram testadas na conta |
 | BI (Amazon QuickSight) | Só desenho |
 
-Nenhuma consulta de consumo foi executada na AWS até aqui. O que se sabe do conteúdo das tabelas em homologação vem do log dos jobs.
+As consultas de consumo feitas na AWS até aqui foram as do Redshift acima. O notebook Spark ainda não foi aberto.
 
 ## O que mais o serviço oferece e não usamos
 

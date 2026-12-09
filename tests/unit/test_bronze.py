@@ -72,6 +72,84 @@ def test_arquivo_compactado_e_com_marca_de_bytes_tem_o_cabecalho_conferido(spark
         bronze.ler_origem(spark, str(ruim))
 
 
+@pytest.fixture(params=["por nível", "plana"])
+def listagem(spark, request):
+    """As duas formas de o Spark listar a pasta: nível a nível (arquivo local, HDFS) e a plana,
+    que por padrão ele só usa em ``s3a`` e que aqui é ligada para o sistema de arquivos local."""
+    chave = "spark.sql.sources.useListFilesFileSystemList"
+    if request.param == "plana":
+        spark.conf.set(chave, "file")
+    yield request.param
+    spark.conf.unset(chave)
+
+
+@pytest.mark.parametrize(
+    ("nome", "spark_le", "conferido"),
+    [
+        ("_a=b.csv", True, True),  # começa com "_", mas tem "=": o Spark lê
+        ("_a=b/x.csv", True, True),
+        ("_metadata/x.csv", True, True),  # pasta que o Spark não ignora
+        ("_common_metadata/x.csv", True, True),
+        ("_metadata", False, False),
+        ("_oculto.csv", False, False),
+        (".oculto.csv", False, False),
+        # O Spark ignora, mas a conferência olha: o erro fica do lado seguro.
+        ("x.csv._COPYING_", False, True),
+        ("_oculta/x.csv", False, True),
+        ("_oculta/ag1/x.csv", False, True),
+    ],
+)
+def test_todo_arquivo_que_o_spark_le_tem_o_cabecalho_conferido(
+    spark, tmp_path, listagem, nome, spark_le, conferido
+):
+    """A conferência nunca pula um arquivo que o Spark lê; o contrário pode acontecer."""
+    assert conferido or not spark_le
+    _csv(tmp_path, [_linha("t1")], nome="a.csv")
+    arquivo = tmp_path / nome
+    arquivo.parent.mkdir(parents=True, exist_ok=True)
+    conteudo = "\r\n".join([CABECALHO, _linha("t2")]) + "\r\n"
+    arquivo.write_bytes(conteudo.encode())
+    # O que o Spark faz com esse nome (a premissa da conferência).
+    lidos = sorted(r["id_transacao"] for r in bronze.ler_origem(spark, str(tmp_path)).collect())
+    assert lidos == (["t1", "t2"] if spark_le else ["t1"])
+
+    arquivo.write_bytes(conteudo.replace("id_lote", "lote").encode())
+    if conferido:
+        with pytest.raises(bronze.ErroDeOrigem, match="cabeçalho fora do contrato"):
+            bronze.ler_origem(spark, str(tmp_path))
+    else:
+        assert bronze.ler_origem(spark, str(tmp_path)).count() == 1
+
+
+def test_pasta_de_origem_com_nome_iniciado_por_sublinhado_e_conferida(spark, tmp_path, listagem):
+    """O Spark lê a pasta que recebe, qualquer que seja o nome dela."""
+    raiz = tmp_path / "_reprocesso"
+    (raiz / "ag1").mkdir(parents=True)
+    _csv(raiz / "ag1", [_linha("t1")], nome="a.csv")
+    _csv(raiz, [_linha("t2")], nome="b.csv")
+    lidos = sorted(r["id_transacao"] for r in bronze.ler_origem(spark, str(raiz)).collect())
+    assert lidos == ["t1", "t2"]
+
+    _csv(raiz, [_linha("t2")], cabecalho=CABECALHO.replace("id_lote", "lote"), nome="b.csv")
+    with pytest.raises(bronze.ErroDeOrigem, match="cabeçalho fora do contrato: b.csv"):
+        bronze.ler_origem(spark, str(raiz))
+
+
+def test_pasta_que_o_spark_le_numa_listagem_e_ignora_na_outra_e_conferida(spark, tmp_path, listagem):
+    """Uma pasta terminada em ``._COPYING_`` é ignorada na listagem nível a nível e lida na plana:
+    por isso a conferência não decide pelo nome da pasta."""
+    _csv(tmp_path, [_linha("t1")], nome="a.csv")
+    pasta = tmp_path / "ag1._COPYING_"
+    pasta.mkdir()
+    _csv(pasta, [_linha("t2")], nome="x.csv")
+    lidos = sorted(r["id_transacao"] for r in bronze.ler_origem(spark, str(tmp_path)).collect())
+    assert lidos == (["t1", "t2"] if listagem == "plana" else ["t1"])
+
+    _csv(pasta, [_linha("t2")], cabecalho=CABECALHO.replace("id_lote", "lote"), nome="x.csv")
+    with pytest.raises(bronze.ErroDeOrigem, match="cabeçalho fora do contrato: x.csv"):
+        bronze.ler_origem(spark, str(tmp_path))
+
+
 def test_pasta_so_com_marcadores_falha_com_mensagem_clara(spark, tmp_path):
     (tmp_path / "_SUCCESS").write_text("")
     with pytest.raises(bronze.ErroDeOrigem, match="sem nenhum arquivo de dados"):

@@ -2,7 +2,9 @@
 
 No fechamento do dia o portão roda dentro do job de cada camada (quality_gate.portao_da_camada),
 sem cluster à parte. Este job fica para reavaliar uma camada à mão, sem regravá-la: depois de
-mudar uma regra, por exemplo. Avalia a tabela principal da camada com as regras DQDL
+mudar uma regra, por exemplo. Atenção: reavaliar reabre o portão do dia ANTES de avaliar, e isso
+invalida as etapas seguintes desse dia e dos dias posteriores, mesmo que a avaliação aprove; eles
+têm de ser refeitos em ordem. Avalia a tabela principal da camada com as regras DQDL
 (src/saldo_contrato/rules/<camada>.dqdl) e, se todas passarem, registra no controle a etapa
 qualidade_<camada>. Sem essa etapa, o job seguinte não roda: a silver exige qualidade_bronze, a
 gold exige qualidade_silver, e o dia só está fechado com qualidade_gold.

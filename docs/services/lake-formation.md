@@ -18,7 +18,8 @@ Os perfis de leitura não têm acesso direto ao S3. Pedem o dado ao Lake Formati
 | Permissão `DATA_LOCATION_ACCESS` para as roles que gravam | `infra/pipeline/governance.tf` (`local_de_dados`) | Num local registrado, criar tabela passa pelo Lake Formation mesmo no modo híbrido. A role de consumo não recebe |
 | LF-Tags `camada`, `dominio`, `classificacao` | `infra/pipeline/governance.tf` | `camada`: bronze, silver, gold, controle. `dominio`: financas_contabilidade. `classificacao`: confidencial, pessoal |
 | Etiquetas nos databases | `infra/pipeline/governance.tf` | Cada database leva camada, domínio e `classificacao = confidencial`; tabelas e colunas herdam |
-| Roles `saldo-contrato-<ambiente>-leitor-contabilidade` e `-leitor-auditoria` | `infra/pipeline/governance.tf` | Perfis de leitura. Assumidas por identidades da própria conta com permissão de IAM para isso |
+| Roles `saldo-contrato-<ambiente>-leitor-contabilidade` e `-leitor-auditoria` | `infra/pipeline/governance.tf` | Perfis de leitura. Assumidas por identidades da própria conta com permissão de IAM para isso e, com `habilitar_redshift`, pelo Redshift de consumo |
+| Esquemas externos `gold` e `controle` do Redshift de consumo | `infra/pipeline/consumption.tf` | Cada esquema lê com a role do perfil `contabilidade`: o Lake Formation entrega ao Redshift só o que a etiqueta desse perfil permite. Ver [consumo-redshift-athena.md](consumo-redshift-athena.md) |
 | Concessões por etiqueta (`DESCRIBE` em database; `SELECT` e `DESCRIBE` em tabela) | `infra/pipeline/governance.tf` | O que cada perfil enxerga |
 | Inclusões (opt-in) por perfil, em database e em todas as tabelas dele | `infra/pipeline/governance.tf` | Para esses perfis, nesses databases, valem as permissões do Lake Formation |
 | Etiqueta `pessoal` nas colunas que identificam o cliente | `infra/pipeline/governance.tf` (`colunas_pessoais`), variável `tabelas_criadas` | Segunda etapa: `id_contrato` e `id_conta` nas tabelas de bronze, silver e gold; `linha_bruta` e `primeiro_campo` na tabela de rejeitados |
@@ -64,11 +65,12 @@ Se o deploy falhar com `ConcurrentModificationException` ou `Database ... not fo
 | Registro do warehouse, etiquetas, perfis, concessões e inclusões | Aplicados em homologação e em produção pela esteira |
 | Jobs gravando em local registrado (permissão de local de dados) | Exercitado em homologação: os jobs criaram e gravaram as tabelas |
 | Aplicação em série por causa das inclusões simultâneas | Comportamento visto no deploy; a esteira usa `-parallelism=1` |
-| Leitura por um perfil governado | **Nunca exercitada.** Exige um motor que leia Iceberg V3 e respeite o Lake Formation (Glue ou EMR com controle de acesso fino, Redshift); o motor atual do Athena não lê V3 |
-| Restrição por coluna (etiqueta `pessoal`) | **Desligada nos dois ambientes** (`tabelas_criadas = false`). Enquanto isso, as colunas pessoais herdam `confidencial` e o perfil de contabilidade as enxerga na gold |
-| Interruptor `habilitar_lake_formation = false` | Escrito; não foi preciso usar |
+| Leitura por um perfil governado | **Exercitada em homologação** pelo Redshift Serverless de consumo, com o perfil `contabilidade`: o saldo por contrato do dia 2026-12-10, com junção no controle, devolveu 27.847.441 contratos, o mesmo número do log do job da gold. Em produção não há Redshift nem tabela |
+| Perfil `auditoria` | **Nunca usado.** O Redshift não lê tipos complexos em tabelas V3, então a quarentena da silver (coluna `motivos_rejeicao`, uma lista) não é consultável por ele; Spark com controle de acesso fino do Lake Formation não foi testado. O motor atual do Athena não lê V3 |
+| Restrição por coluna (etiqueta `pessoal`) | **Desligada nos dois ambientes** (`tabelas_criadas = false`). Enquanto isso, as colunas pessoais herdam `confidencial` e o perfil de contabilidade as enxerga na gold; é o que o esquema `gold` do Redshift de homologação expõe hoje, sobre dados fictícios |
+| Interruptor `habilitar_lake_formation = false` | Escrito; não foi preciso usar. Desligado, o Redshift de consumo também não é criado |
 
-O notebook de consumo existente não passa pelo Lake Formation: usa uma role com acesso por IAM ([consumo-redshift-athena.md](consumo-redshift-athena.md)).
+O Redshift de consumo passa pelo Lake Formation. O notebook de consumo não passa: usa uma role com acesso por IAM e nunca foi executado ([consumo-redshift-athena.md](consumo-redshift-athena.md)).
 
 ## O que mais o serviço oferece e não usamos
 

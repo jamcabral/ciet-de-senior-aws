@@ -72,8 +72,8 @@ Para acompanhar os jobs que a DAG dispara: [glue-jobs.md](glue-jobs.md).
 | Item | Situação |
 |---|---|
 | DAG | Escrita e validada na imagem do Airflow 3.3.1 (`make dag-test`, localmente e no CI) |
-| Operador que acompanha a nova tentativa | Testado com um Glue simulado, **não na AWS** |
-| Airflow local disparando os jobs na AWS | O contêiner e os alvos do `make` existem. **As fontes não registram um fechamento em homologação disparado pelo Airflow local**; as execuções medidas foram as do Step Functions |
+| Operador que acompanha a nova tentativa | O caminho sem nova tentativa rodou na AWS (acima); o acompanhamento de uma nova tentativa do Glue foi testado só com um Glue simulado |
+| Airflow local disparando os jobs na AWS | **Exercitado em homologação em 2026-12-09:** a DAG, disparada com `{"dt_processamento": "2026-12-11"}` (200 mil linhas fictícias, CSV), rodou as três tarefas em sequência e fechou o dia em 14 min 28 s. bronze 121 s / 262 DPU-s; silver 159 s / 322; gold 525 s / 1.663; total 2.247 DPU-s. Nenhum job precisou de nova tentativa. O dia foi conferido no Redshift de consumo: 27.848.079 contratos, igual ao log do job da gold. As demais execuções medidas foram pelo Step Functions |
 | Agendamento (`SALDO_AGENDAMENTO`) | Não definido em nenhum ambiente. O comportamento ao despausar uma DAG agendada no Airflow 3 não foi exercitado |
 | Ambiente Amazon MWAA | **Não provisionado** em nenhuma conta. Não há Terraform de MWAA no repositório |
 | Produção | Nenhuma execução |

@@ -4,7 +4,7 @@
 
 O EventBridge recebe os eventos que os serviços da AWS publicam sozinhos (mudança de estado de job, resultado de avaliação de qualidade, fim de execução da máquina de estados) e os encaminha. O SNS é o destino único: um tópico de alertas com assinatura por e-mail.
 
-Os avisos não dependem do orquestrador. Valem para a máquina de estados, para a DAG do Airflow e para um job disparado à mão.
+Os avisos não dependem do orquestrador. Valem para a máquina de estados, para a DAG do Airflow e para um job disparado à mão. Também não dependem do log dos jobs: a limitação conhecida dos filtros de métrica ([cloudwatch.md](cloudwatch.md)) não os afeta.
 
 Os alarmes do CloudWatch notificam o mesmo tópico: ver [cloudwatch.md](cloudwatch.md). O alerta de orçamento não passa por aqui; o AWS Budgets envia o e-mail direto ([budgets-organizations.md](budgets-organizations.md)).
 
@@ -30,7 +30,7 @@ Todas as regras ficam no barramento padrão da conta e têm um único alvo: o t�
 O que esperar em cada situação:
 
 - **Job falhou:** um aviso a cada tentativa que falha. Como os jobs de camada têm uma nova tentativa no Glue, a falha definitiva gera dois.
-- **Regra de qualidade reprovada:** chegam dois avisos, o do resultado da avaliação e o da falha do job da camada.
+- **Regra de qualidade reprovada:** chegam dois avisos por tentativa, o do resultado da avaliação e o da falha do job da camada. Como o Glue repete o job de camada uma vez, o par se repete na segunda execução. É o esperado pela configuração; uma reprovação nunca aconteceu na conta.
 - **Regra de alerta reprovada:** chega só o aviso do resultado; o job não falha. É este aviso que faz das regras de alerta um alerta.
 - **Fechamento sem sucesso:** um aviso da máquina de estados, além dos avisos do job que a fez parar.
 
@@ -68,13 +68,14 @@ Trocar o e-mail: alterar a variável `EMAIL_ALERTA` do ambiente no GitHub e repe
 
 | Item | Situação |
 |---|---|
-| Quatro regras do pipeline, tópico, política e permissão na chave | Implantados em homologação e em produção |
+| Tópico, política e permissão na chave | Implantados em homologação e em produção |
+| Regras do pipeline | Homologação tem as quatro. Produção está num commit anterior e tem três: falta `qualidade-reprovada-no-job`, a que cobre o portão dentro do job. O conjunto de regras de alerta também não existe em produção |
 | Regra de achados de segurança | Não criada: Macie e GuardDuty estão desligados |
-| Eventos que as regras esperam | Jobs falharam em homologação durante os testes (por exemplo, o portão da gold numa das medições), então houve eventos de falha de job. **As fontes não registram a conferência de que a regra casou e o aviso saiu** |
+| Eventos que as regras esperam | Jobs falharam em homologação durante os testes (por exemplo, o portão da gold numa das medições), então houve eventos de falha de job. **Não há registro da conferência de que a regra casou e o aviso saiu** |
 | Regra de qualidade reprovada | Uma reprovação de regra de verdade ainda não aconteceu na conta; nos dados fictícios, as regras de alerta também passaram |
-| E-mail de alerta chegando | **Não confirmado.** Está na lista do que falta confirmar |
-| Assinatura confirmada | Não registrada nas fontes |
-| Produção | Recursos implantados; nenhum evento, porque nenhum job rodou |
+| E-mail de alerta chegando | O SNS registra 5 mensagens publicadas no tópico de homologação e 1 notificação entregue ao e-mail, sem falha de entrega (métricas `NumberOfNotificationsDelivered` e `NumberOfNotificationsFailed`, 2026-12-09). A leitura na caixa de entrada não foi conferida |
+| Assinatura confirmada | Sim, em homologação (conferida em 2026-12-09). Produção: não conferida |
+| Produção | Nenhum evento, porque nenhum job rodou |
 
 ## O que mais o serviço oferece e não usamos
 

@@ -4,7 +4,8 @@ Uso local:  python jobs/silver_job.py --dt_processamento 2026-08-20 --caminho_co
 No Glue:    os mesmos argumentos, mais --ambiente aws e --warehouse s3://...
 
 Ordem do job: avaliar tudo -> verificar o que bloqueia -> só então gravar -> registrar a etapa
-como concluída. Se uma verificação falhar, nenhuma tabela é alterada.
+como concluída. Se uma verificação falhar, nenhuma tabela publicada é alterada (só as tabelas de
+apoio dos ids: a de candidatos do dia e, na primeira execução, a carga inicial dos ids).
 """
 
 import math
@@ -112,7 +113,7 @@ def executar(argv: list[str] | None = None) -> None:
         # refeito). Unicidade global: confere contra todo o histórico, pela tabela de ids
         # dividida em baldes, sem embaralhar o histórico (published_ids.py). O resultado é
         # pequeno e fica em cache: 'classificado' o usa, e a tabela de ids é regravada no fim.
-        published_ids.preparar(spark, baldes, SILVER, dia)
+        published_ids.preparar(spark, baldes, SILVER)
         ja_publicados, quantos = published_ids.ja_publicados(spark, bronze_dia, dia)
         log.info("ids_ja_publicados", ids_do_dia_ja_publicados_antes=quantos)
 

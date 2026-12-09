@@ -46,7 +46,7 @@ TABELAS = {
     ),
     "silver.id_publicado": (
         "Ids de transação já publicados na silver, por dia, divididos em baldes pelo id: é contra "
-        "esta tabela que a unicidade global de id_transacao é conferida, sem reler o histórico."
+        "esta tabela que a unicidade global de id_transacao é conferida, sem embaralhar o histórico."
     ),
     "silver.id_candidato": (
         "Tabela de apoio, refeita a cada execução da silver: os ids do dia em processamento, "

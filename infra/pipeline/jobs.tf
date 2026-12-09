@@ -50,11 +50,11 @@ locals {
     "--enable-metrics"               = "true"
     "--enable-observability-metrics" = "true"
     "--custom-logGroup-prefix"       = local.prefixo_logs # stdout do script em <prefixo>/output
-    # Job bookmarks: o recurso do Glue para não reler o que já foi processado. Fica ligado para
-    # o estado de cada execução ficar registrado no serviço, mas hoje não altera o que os jobs
-    # leem: o bookmark só acompanha leituras feitas pela API do Glue (DynamicFrame com
-    # transformation_ctx, entre job.init e job.commit), e os jobs leem por DataFrame do Spark e
-    # por tabela Iceberg. A carga é um arquivo por dia, e a idempotência vem de substituir o dia
+    # Job bookmarks: o recurso do Glue para não reler o que já foi processado. Fica ligado por
+    # decisão (usar o recurso nativo), mas hoje não registra nem altera nada: o bookmark só
+    # acompanha leituras feitas pela API do Glue (DynamicFrame com transformation_ctx, entre
+    # job.init e job.commit), e os jobs não chamam job.init/job.commit: leem por DataFrame do
+    # Spark e por tabela Iceberg. A carga é um arquivo por dia, e a idempotência vem de substituir o dia
     # inteiro; reprocessar um dia tem de reler o arquivo, o que um bookmark ativo impediria. Passa
     # a fazer sentido com mais de uma entrega por dia (carga incremental dentro do dia).
     "--job-bookmark-option" = "job-bookmark-enable"
@@ -98,7 +98,7 @@ resource "aws_glue_job" "job" {
   for_each = var.jobs
 
   name              = "${local.prefixo}-${each.key}"
-  description       = each.key == "qualidade" ? "Saldo por contrato: portão de qualidade de cada camada (Glue Data Quality)" : "Saldo por contrato: camada ${each.key}"
+  description       = each.key == "qualidade" ? "Saldo por contrato: reavaliação avulsa da qualidade de uma camada (Glue Data Quality)" : "Saldo por contrato: camada ${each.key}"
   role_arn          = aws_iam_role.job[each.key].arn
   glue_version      = var.glue_version
   worker_type       = each.value.worker_type

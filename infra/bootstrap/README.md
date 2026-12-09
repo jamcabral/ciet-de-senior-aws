@@ -24,11 +24,11 @@ Diferenças entre os ambientes na role de deploy:
 
 Limites conhecidos destas permissões:
 
-- **A proteção do dado de produção vale para o acesso direto e evita acidente, não ataque.** A role de deploy administra o bucket e o catálogo pelo Terraform (pode mudar política e ciclo de vida, e apagar um database) e implanta o código dos jobs que leem o dado. Contra uma mudança maliciosa por esse caminho, o controle é a aprovação humana antes do `apply` em produção, com o plano à vista.
-- **Superusuária do banco do Redshift de consumo:** quem cria o namespace do Redshift Serverless vira superusuário do banco dele. É com essa identidade que a esteira cria os esquemas externos. Por esse caminho a role de deploy consegue consultar o que os esquemas expõem (a gold e o controle, pelo perfil de leitura). Vale o mesmo controle dos itens desta lista: aprovação humana antes do `apply` em produção.
-- **Administradora do Lake Formation:** um administrador pode conceder a si mesmo a leitura de qualquer tabela. Vale o mesmo controle do item acima: aprovação humana antes do `apply` em produção.
+- **A proteção do dado de produção vale para o acesso direto e evita acidente, não ataque.** A role de deploy administra o bucket e o catálogo pelo Terraform (pode mudar política e ciclo de vida, e apagar um database) e implanta o código dos jobs que leem o dado. Contra uma mudança maliciosa por esse caminho, o controle é o merge na `main`, feito por quem responde por produção, e a conferência da esteira contra homologação; o plano fica no log da execução.
+- **Superusuária do banco do Redshift de consumo:** quem cria o namespace do Redshift Serverless vira superusuário do banco dele. É com essa identidade que a esteira cria os esquemas externos. Por esse caminho a role de deploy consegue consultar o que os esquemas expõem (a gold e o controle, pelo perfil de leitura). Vale o mesmo controle dos itens desta lista: o merge na `main` e a conferência da esteira.
+- **Administradora do Lake Formation:** um administrador pode conceder a si mesmo a leitura de qualquer tabela. Vale o mesmo controle do item acima: o merge na `main` e a conferência da esteira.
 - **Chave KMS:** as ações de chave valem para qualquer chave da conta, porque criar chave não aceita restrição por nome. A conta é dedicada ao pipeline; restringir por etiqueta é um ajuste para depois do primeiro deploy.
-- **Ponto de partida, nunca exercitado.** No primeiro `plan`/`apply` pela esteira, o que faltar aparece como `AccessDenied` e entra em `permissions.tf`; depois, o IAM Access Analyzer gera a política a partir do que a role de fato usou, para apertar o que sobrou.
+- **Permissões ajustadas pelo uso.** A esteira já implantou com esta role nas duas contas; o que faltou apareceu como `AccessDenied` e entrou em `permissions.tf`. Próximo passo: o IAM Access Analyzer gera a política a partir do que a role de fato usou, para apertar o que sobrou.
 
 ## Passo a passo
 
@@ -138,11 +138,13 @@ aws glue update-system-table --system-table-type GLUE_JOB_RUNS --action ENABLE
 aws glue get-system-table --system-table-type GLUE_JOB_RUNS   # até Status = ACTIVE
 ```
 
-A entrega dos dados é gratuita; paga-se o armazenamento no S3 Tables. A tabela é gerenciada pela AWS.
+A entrega dos dados é gratuita; paga-se o armazenamento no S3 Tables. A tabela é gerenciada pela AWS e fica no bucket de tabelas `aws-glue`, que a própria AWS cria na conta (`aws s3tables list-tables --table-bucket-arn <ARN do bucket aws-glue>` mostra a tabela e quando foi atualizada).
+
+Para consultar essas tabelas por SQL (Athena, Redshift ou Spark) falta um passo, também uma vez por conta e região: integrar o S3 Tables ao Glue Data Catalog (console do S3 > *Table buckets* > *Enable integration*; guia do AWS Glue, *Use AWS Glue system tables*, seção *Registering with AWS Glue Data Catalog*). Só então o catálogo `s3tablescatalog/aws-glue` aparece. Em homologação a tabela `job_runs` está ligada e recebendo as execuções, mas a integração não foi feita: a consulta por SQL ainda não foi exercitada.
 
 ### 8. Segunda etapa da governança (depois do primeiro fechamento em produção)
 
-As tabelas são criadas pelos jobs, não pelo Terraform. Depois que o primeiro dia fechar em produção, acrescente `tabelas_criadas = true` a `infra/pipeline/envs/prd/terraform.tfvars` e faça o merge: a esteira aplica a etiqueta `pessoal` nas colunas que identificam o cliente (o perfil de contabilidade deixa de enxergá-las) e liga a manutenção automática das tabelas. Em homologação a variável fica desligada, porque a esteira apaga as tabelas a cada validação.
+As tabelas são criadas pelos jobs, não pelo Terraform. Depois que o primeiro dia fechar em produção, acrescente `tabelas_criadas = true` a `infra/pipeline/envs/prd/terraform.tfvars` e faça o merge: a esteira aplica a etiqueta `pessoal` nas colunas que identificam o cliente (o perfil de contabilidade deixa de enxergá-las) e liga a manutenção automática das tabelas. Em homologação a variável fica desligada, porque o que os jobs gravam em homologação expira em 7 dias.
 
 Se o Lake Formation atrapalhar o primeiro deploy, `habilitar_lake_formation = false` no mesmo arquivo deixa o pipeline só com IAM.
 

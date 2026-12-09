@@ -80,11 +80,11 @@ Há um nível de **aviso** abaixo do bloqueio (10% por padrão, variável `alert
 | Cabeçalho fora do contrato, ou linhas sem estrutura acima do limite: ingestão bloqueada | Idem (falha do `bronze_job`) | `observability.tf` |
 | Qualquer linha sem estrutura, mesmo abaixo do limite | Alarme do CloudWatch sobre a métrica `LinhasRejeitadasBronze`, extraída do campo `linhas_rejeitadas` do evento `job_concluido` da bronze → SNS. O dia segue, mas essas linhas ficam fora do saldo: alguém precisa olhar `bronze.lancamento_rejeitado` e decidir com a origem | `observability.tf` |
 | Nenhum dia fechado em 26 horas | Alarme do CloudWatch. Nesta entrega não notifica em nenhum ambiente (não há execução agendada); `execucao_diaria = true` liga o envio ao SNS | `observability.tf` |
-| Avaliação do Glue Data Quality de uma camada (bronze, silver ou gold) com regra reprovada: a etapa seguinte não roda; na gold, o dia não fecha | Evento do serviço no EventBridge → SNS, e falha do job da camada (EventBridge → SNS). Se a avaliação terminar sem resultado, o job de qualidade também falha e a etapa seguinte não roda. Não vem da quarentena: indica defeito no job da camada (ver seção 9) | `observability.tf` |
+| Avaliação do Glue Data Quality de uma camada (bronze, silver ou gold) com regra reprovada: a etapa seguinte não roda; na gold, o dia não fecha | Evento do serviço no EventBridge → SNS, e falha do job da camada (EventBridge → SNS). Se a avaliação terminar sem resultado, o job da camada também falha e a etapa seguinte não roda. Não vem da quarentena: indica defeito no job da camada (ver seção 9) | `observability.tf` |
 
 Acima do limite chegam os dois avisos, o de volume e o de falha do job, porque a fração é registrada no log antes da verificação que bloqueia.
 
-Os alertas estão no Terraform, que foi validado mas não implantado: não foram exercitados na AWS. Não há hoje aviso por regra (por exemplo, "COSIF inválido dobrou"): as contagens por regra estão no log e em `silver.dq_metricas`, e um alarme por regra é uma extensão direta.
+Os alertas estão no Terraform e implantados; em homologação um alarme foi visto disparando e o tópico entregou notificação por e-mail (`docs/observability.md`). Não há hoje aviso por regra (por exemplo, "COSIF inválido dobrou"): as contagens por regra estão no log e em `silver.dq_metricas`, e um alarme por regra é uma extensão direta.
 
 ## 6. Onde olhar os dados em quarentena
 
@@ -96,7 +96,7 @@ make sql Q="SELECT * FROM glue_catalog.silver.lancamento_quarentena WHERE dt_pro
 make sql Q="SELECT * FROM glue_catalog.silver.dq_metricas ORDER BY dt_processamento, regra"
 ```
 
-Na AWS, as tabelas estão no Glue Data Catalog. Como são Iceberg V3, o Amazon Athena não as lê (na data da entrega); a consulta é por Spark (notebook do Glue ou do EMR) ou por Amazon Redshift, que segundo a documentação da AWS consultada em dezembro de 2026 lê V3 com restrições de tipos. Para a área de negócio, o caminho desenhado é uma visão no Redshift sobre a quarentena, com acesso restrito por Lake Formation. Isso está no desenho, não implementado. Se o acesso por Athena for requisito, a alternativa é manter a tabela de quarentena em Iceberg V2, o que contraria a exigência de V3 para todo dado e por isso não foi feito.
+Na AWS, as tabelas estão no Glue Data Catalog. Como são Iceberg V3, o Amazon Athena não as lê (na data da entrega); a consulta é por Spark (notebook do Glue ou do EMR) ou por Amazon Redshift, que segundo a documentação da AWS consultada em dezembro de 2026 lê V3 com restrições de tipos. Para a área de negócio, o caminho desenhado é uma visão sobre a quarentena num motor que leia a coluna de lista (o Redshift de consumo não lê tipos complexos em Iceberg V3; ver `docs/architecture.md`, seção 8), com acesso restrito por Lake Formation. Isso está no desenho, não implementado. Se o acesso por Athena for requisito, a alternativa é manter a tabela de quarentena em Iceberg V2, o que contraria a exigência de V3 para todo dado e por isso não foi feito.
 
 ## 7. Como uma linha sai da quarentena
 
@@ -119,7 +119,7 @@ Automático hoje:
 - bloquear o dia acima do limite, sem gravar nada;
 - bloquear a ingestão de arquivo com cabeçalho fora do contrato; separar as linhas sem estrutura na tabela de rejeitados e bloquear o dia se passarem do limite;
 - avaliar cada camada no AWS Glue Data Quality e só liberar a etapa seguinte (ou fechar o dia) com todas as regras aprovadas;
-- avisar (falha de job, volume de quarentena, ausência de fechamento): definido no Terraform, não implantado (seção 5);
+- avisar (falha de job, volume de quarentena, ausência de fechamento): definido no Terraform e implantado (seção 5);
 - reavaliar todas as linhas a cada reprocessamento.
 
 Não é automático, de propósito: **liberar um dia bloqueado** e **reparar um valor**. As duas ações mudam o que entra na contabilidade e ficam com uma pessoa.
@@ -150,4 +150,4 @@ Quem avalia é o job da própria camada, como último passo, depois de gravar: e
 
 Como a quarentena já tirou as linhas reprovadas, numa camada correta todas as regras passam. Uma regra reprovada significa que o job da camada deixou passar o que não devia, e gera alerta.
 
-Fora da AWS o serviço não existe. Na demonstração local e nos testes, os mesmos arquivos DQDL são avaliados por um avaliador pequeno do pacote (`dqdl.py`), que cobre só os tipos de regra usados. Os portões pelo serviço estão escritos e nunca foram executados na AWS.
+Fora da AWS o serviço não existe. Na demonstração local e nos testes, os mesmos arquivos DQDL são avaliados por um avaliador pequeno do pacote (`dqdl.py`), que cobre só os tipos de regra usados. Na AWS, os portões pelo serviço rodaram em homologação nas três camadas (6, 15 e 12 regras aprovadas), dentro do job de cada uma; em produção nenhum job rodou.

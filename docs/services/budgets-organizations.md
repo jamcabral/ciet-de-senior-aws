@@ -31,8 +31,11 @@ Limites conhecidos do freio:
 - **Vale para todos na conta,** inclusive administradores e a esteira. Não vale para as roles vinculadas a serviço.
 - **Sai sozinho no mês seguinte.** Antes disso, só à mão.
 - **No máximo duas contas.** O preço do AWS Budgets inclui dois orçamentos com ação por mês; o módulo recusa mais que isso.
+- **Não corta as consultas do Redshift de consumo.** A SCP nega criar workgroup e cluster; consultar um workgroup que já existe não está na lista. Quem limita essas consultas é o próprio workgroup (tempo máximo por consulta e limite mensal de uso).
 
-O que gera custo neste projeto: execuções de job do Glue e avaliações do Glue Data Quality (só enquanto rodam), o que está guardado no S3, a chave KMS e os logs. Não há nada ligado 24 horas.
+O que gera custo neste projeto: execuções de job do Glue e avaliações do Glue Data Quality (só enquanto rodam), consultas no Redshift Serverless de consumo, onde ele existe (só enquanto rodam; parado, não cobra computação), o que está guardado no S3, a chave KMS e os logs. Não há nada ligado 24 horas.
+
+O Redshift de consumo tem travas de custo próprias, no Terraform do pipeline e fora do AWS Budgets: 4 RPUs fixos, 750 segundos por consulta e um limite mensal de 8 RPU-hora (US$ 4,78) que desliga as consultas. Ver [consumo-redshift-athena.md](consumo-redshift-athena.md).
 
 ## Como ver e operar
 
@@ -79,9 +82,11 @@ Parar o gasto sem apagar nada: desligar a esteira (variável `DEPLOY_ATIVO`) e p
 |---|---|
 | Organização com conta de gerenciamento e as contas de homologação e de produção | Existem. Nada do pipeline roda na conta de gerenciamento |
 | Orçamento mensal de cada conta | Aplicado à mão nas duas contas, com a base |
-| E-mail de orçamento | As fontes não registram nenhum disparo; o gasto medido ficou bem abaixo do limite |
-| Gasto medido | Cerca de US$ 1 no dia das medições em homologação (26 execuções, 2,64 DPU-hora). O teste de 32 milhões de linhas, depois, consumiu 2,83 DPU-hora (US$ 0,89 em FLEX). Na data das medições a fatura ainda mostrava zero, pelo atraso |
-| Produção | Custo só do que está guardado e da chave; nenhum job rodou |
+| E-mail de orçamento | Não há registro de nenhum disparo; o gasto medido ficou bem abaixo do limite |
+| Gasto medido em homologação (Glue) | Cerca de US$ 1 no dia das primeiras medições, em 2026-12-08 (26 execuções, 2,64 DPU-hora). Teste de 32 milhões de linhas: 10.201 DPU-segundos na primeira execução (2,83 DPU-hora, US$ 0,89 em FLEX) e 5.047 DPU-segundos na repetição, depois da correção de desempenho (US$ 0,44 em FLEX) |
+| Gasto medido em homologação (Redshift de consumo) | 960 RPU-segundos até 2026-12-09, 03h UTC: US$ 0,16. Até essa hora, bem abaixo do limite mensal de 8 RPU-hora (28.800 RPU-segundos) |
+| Fatura | Em 2026-12-08 ainda mostrava zero, pelo atraso. O total do mês na fatura não foi conferido nesta revisão |
+| Produção | Custo só do que está guardado e da chave; nenhum job rodou e não há Redshift |
 | Freio de gasto (`infra/cost-guardrail`) | **Escrito e não aplicado.** Validado só por `terraform validate` e por teste de plano, sem conta. A anexação da SCP pelo orçamento nunca foi exercitada |
 | Roteiro para apagar a base e encerrar a conta | Escrito; não executado |
 

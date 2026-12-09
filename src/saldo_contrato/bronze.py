@@ -78,6 +78,21 @@ def ler_origem(spark: SparkSession, caminho: str, formato: str = "csv") -> DataF
     )
 
 
+def _nao_e_dado_para_o_spark(nome: str) -> bool:
+    """Diz se o Spark deixa de ler um arquivo por causa do nome dele.
+
+    É o último filtro do Spark antes da leitura (``isDataPath``), e ele olha só o nome do
+    arquivo: não é dado o que começa com ``.`` e o que começa com ``_`` e não tem ``=``
+    (``_SUCCESS`` não é dado; ``_a=b.csv`` é). A conferência de cabeçalho pula só esses. O Spark
+    também não lê o arquivo de tamanho zero; a conferência o abre e, sem cabeçalho, bloqueia. O nome
+    da pasta não entra na conta: o Spark ignora algumas pastas (``_temporary``, por exemplo) e lê
+    outras de nome parecido (``_metadata``), e a regra muda com o sistema de arquivos. Por isso
+    um arquivo dentro de pasta que o Spark ignora é conferido assim mesmo: conferir a mais pode
+    bloquear um dia à toa; conferir a menos deixaria entrar arquivo sem cabeçalho conferido.
+    """
+    return (nome.startswith("_") and "=" not in nome) or nome.startswith(".")
+
+
 def _conferir_cabecalhos(spark: SparkSession, caminho: str) -> None:
     """Lê a primeira linha de cada arquivo e exige as 12 colunas do contrato, na ordem.
 
@@ -95,9 +110,8 @@ def _conferir_cabecalhos(spark: SparkSession, caminho: str) -> None:
             arquivos.append(encontrados.next().getPath())
     except Py4JJavaError as erro:
         raise ErroDeOrigem(f"Origem não encontrada: {caminho}.") from erro
-    # Marcadores do Hadoop/Spark (_SUCCESS, .crc) não são dados.
-    arquivos = [a for a in arquivos if not a.getName().startswith(("_", "."))]
-    arquivos = [a for a in arquivos if not a.getParent().getName().startswith(("_", "."))]
+    # Marcadores do Hadoop/Spark (_SUCCESS, .crc) não são dados: o Spark não os lê.
+    arquivos = [a for a in arquivos if not _nao_e_dado_para_o_spark(a.getName())]
     if not arquivos:
         raise ErroDeOrigem(f"Origem sem nenhum arquivo de dados: {caminho}.")
     esperado = ",".join(COLUNAS_CONTRATO).lower()

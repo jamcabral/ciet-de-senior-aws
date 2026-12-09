@@ -7,11 +7,15 @@ Pipeline diário que ingere os lançamentos contábeis (`fin_contabilidade_saldo
 - **Camadas:** bronze (fiel ao arquivo) → silver (tipada, validada, sem duplicata) → gold (agregada), com um **portão de qualidade do AWS Glue Data Quality no fim do job de cada camada** e quarentena do que é rejeitado.
 - **Governança e operação, em serviços da AWS:** linhagem e dicionário de dados no Glue Data Catalog, Lake Formation (classificação por etiquetas e perfis de leitura), Step Functions, CloudWatch, EventBridge e SNS, tudo em Terraform, com esteira de homologação e produção no GitHub Actions.
 
+![Visão simples da arquitetura](docs/img/architecture-simple.png)
+
+O desenho detalhado, com todos os recursos, está em [`docs/architecture.md`](docs/architecture.md).
+
 O que foi executado:
 
-- **Em Docker local**, com as mesmas versões de Spark, Python e Iceberg do Glue 6.1: os 299 testes e os três dias da amostra do desafio.
-- **Na AWS, em homologação:** a infraestrutura foi implantada pela esteira (GitHub Actions, por OIDC) e o pipeline rodou no AWS Glue 6.1 com 1 milhão e com 10 milhões de linhas fictícias (`scripts/generate_synthetic_data.py`), com o portão do AWS Glue Data Quality em cada camada. Os números medidos estão em `docs/architecture.md` (seção 7) e `docs/observability.md`.
-- **Na AWS, em produção:** a infraestrutura foi implantada pela esteira; nenhum job rodou lá.
+- **Em Docker local**, com as mesmas versões de Spark, Python e Iceberg do Glue 6.1: os 332 testes e os três dias da amostra do desafio.
+- **Na AWS, em homologação:** a infraestrutura foi implantada pela esteira (GitHub Actions, por OIDC) e o pipeline rodou no AWS Glue 6.1 com 1, 10 e 32 milhões de linhas fictícias por dia (`scripts/generate_synthetic_data.py`), com o portão do AWS Glue Data Quality em cada camada. Foram exercitados também o reprocesso de um dia já fechado (mesmos números), a origem em Parquet particionado, a linhagem de ponta a ponta no Glue Data Catalog e o consumo por SQL no Amazon Redshift Serverless. Os números medidos estão em `docs/architecture.md` (seção 7) e `docs/observability.md`.
+- **Na AWS, em produção:** a infraestrutura foi implantada pela esteira numa versão anterior a esta (ainda com o portão de qualidade em job separado e sem o Redshift de consumo); ela recebe esta versão quando `hml` é promovida para a `main`. Nenhum job rodou lá.
 
 A amostra do desafio é confidencial e não foi enviada à AWS: o que rodou na conta são dados inventados pelo gerador.
 
@@ -25,7 +29,7 @@ Os dois arquivos do desafio (`fin_contabilidade_saldo_contrato.csv` e `cosif_dom
 make build     # imagem com Spark 4.1.3 + Iceberg 1.11.0 (~2 min na primeira vez)
 make clean     # se já rodou uma versão anterior: o formato das tabelas mudou
 make demo      # os três dias da amostra: bronze, silver e gold, cada job com o seu portão de qualidade (alguns minutos)
-make test      # 299 testes (alguns minutos)
+make test      # 332 testes (alguns minutos)
 ```
 
 Consultar o resultado:
@@ -40,8 +44,8 @@ make sql Q="SHOW TBLPROPERTIES glue_catalog.gold.saldo_contrato_diario ('format-
 Um dia de cada vez, reprocessamento e bloqueios:
 
 ```
+make silver DIA=2026-08-22 LIMITE=0.01       # bloqueia: quarentena de 7,9% contra limite de 1%; o dia continua fechado
 make dia DIA=2026-08-21                      # reprocessa o dia 21 (bronze, silver e gold, cada uma com o seu portão)
-make silver DIA=2026-08-22 LIMITE=0.01       # bloqueia: quarentena de 7,9% contra limite de 1%
 make gold DIA=2026-08-22                     # bloqueia: a silver do dia 22 foi invalidada pelo reprocesso do 21
 make dia DIA=2026-08-22                      # refaz o dia 22
 make qualidade CAMADA=gold DIA=2026-08-22    # reavalia à mão o portão de uma camada, sem regravá-la
@@ -66,8 +70,9 @@ src/saldo_contrato/    biblioteca com a lógica, enviada ao Glue como pacote e i
   quality_rules.py       regras de qualidade aplicadas na silver (o que vai para a quarentena)
   quality_gate.py        portão de qualidade: avaliação pelo AWS Glue Data Quality e registro da aprovação
   published_ids.py       unicidade global de id_transacao pela tabela de ids em baldes
+  lineage.py             linhagem declarada pelo job no Glue Data Catalog (PostLineageEvent)
   dqdl.py                avaliador local das mesmas regras (demonstração e testes)
-  rules/                 regras de cada camada em DQDL: bronze.dqdl, silver.dqdl, gold.dqdl
+  rules/                 regras de cada camada em DQDL: bronze.dqdl, silver.dqdl, gold.dqdl; gold_alerta.dqdl (só avisam)
   control.py             etapas concluídas por dia: ordem, portões de qualidade e fechamento
   data_dictionary.py     descrição de cada tabela e coluna, gravada no catálogo
   iceberg_io.py          criação de tabela V3 e escrita idempotente por dia
@@ -91,7 +96,7 @@ docker/                imagem local (Spark e Iceberg do Glue 6.1) e a pasta de c
                        (imagem própria: a AWS publica imagem oficial do Glue até a 6.0, com Spark 4.1.1 e
                        Python 3.13; a do 6.1, com Spark 4.1.3 e Python 3.14, ainda não existe)
 .github/workflows/     ci.yml (lint, testes, Terraform, DAG, segurança) e deploy.yml (branch hml -> homologação; branch main -> produção)
-docs/                  architecture.md, quarantine.md, runbook.md, observability.md, architecture.drawio (três páginas) e img/
+docs/                  architecture.md, quarantine.md, runbook.md, observability.md, architecture.drawio (quatro páginas) e img/
 CONTRIBUTING.md        como uma mudança vai do computador de quem desenvolve até produção
 ```
 
@@ -112,6 +117,10 @@ Pastas e arquivos têm nomes em inglês; o conteúdo (nomes de domínio, coment�
 
 Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); quarentena e bloqueios em [`docs/quarantine.md`](docs/quarantine.md); operação em [`docs/runbook.md`](docs/runbook.md).
 
+- **PySpark, não Scala.** O código usa só a API DataFrame e funções nativas do Spark, que viram o mesmo plano de execução na JVM nas duas linguagens: sem UDF, o Scala não traria ganho de desempenho. O PySpark tem teste simples (pytest, com as funções de regra puras) e é o que a maioria das equipes de dados mantém. Seria Scala se houvesse lógica pesada linha a linha que exigisse UDF, ou necessidade de tipagem em tempo de compilação com Datasets.
+- **Partição por dia (`dt_processamento`; `dt_referencia` na gold).** O dia é a unidade de carga, de reprocesso e de consulta: a carga acrescenta uma partição, o reprocesso troca essa partição num commit, e toda leitura filtra o dia (poda de partição). Com cerca de 11 GB por dia em produção, os arquivos ficam de tamanho saudável; particionar também por agência ou por contrato criaria milhares de arquivos pequenos por dia. Balde por chave só existe onde há cruzamento por chave contra o histórico: a tabela de ids da unicidade global.
+- **Orquestração por Step Functions e Airflow, não Glue Workflows.** O Airflow (Amazon MWAA) é o orquestrador de referência do desenho e o que faz sentido numa plataforma com muitos pipelines; para três jobs, o custo fixo de um ambiente MWAA não se paga, então a DAG roda num Airflow local e a conta tem uma máquina de estados do Step Functions com a mesma sequência, que cobra por transição e trata falha e nova tentativa estado a estado. Os Workflows do Glue só encadeiam recursos do próprio Glue (jobs, crawlers e gatilhos) e deixariam de fora o que vier depois, como um passo de outro serviço.
+
 - **Bronze em texto, exatamente como veio**, já em tabela Iceberg (histórico e time travel desde a ingestão); tipos do contrato na silver: a linha inválida chega à quarentena com o valor original.
 - **Quarentena em cada camada.** Bronze: cabeçalho fora do contrato bloqueia o arquivo; a linha com número de colunas diferente de 12 vai inteira para `bronze.lancamento_rejeitado`, e o dia só é bloqueado se elas passarem de um limite (15%). Silver: valor inválido vai para `silver.lancamento_quarentena` com todos os motivos, inclusive data de processamento vazia ou inválida. Gold: não há linha a rejeitar; se a avaliação reprova, o dia não fecha.
 - **Duplicata mantém a primeira ocorrência**, conferida contra todo o histórico (unicidade global, sem janela de dias). Os ids publicados ficam numa tabela só deles, dividida em baldes pelo id, e o cruzamento com os ids do dia não embaralha o histórico. A escolha é determinística: dia anterior vence; no mesmo dia, o lançamento mais antigo; em empate de horário, a ordem dos campos da linha. Não depende de como o Spark divide os dados, e há teste para isso.
@@ -122,7 +131,7 @@ Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); q
 - **Alertas e anomalias:** duas regras de alerta sobre contratos por conta (contas acima de Q3 + 1,5 × intervalo interquartil, e média fora da faixa de 3 a 5 do enunciado) avisam sem bloquear o dia; a detecção de anomalias do Glue Data Quality acompanha as estatísticas de cada camada.
 - **Linhagem:** no Glue 6.1 cada job envia ao Glue Data Catalog o que leu e o que escreveu, por tabela e por coluna (`scripts/aws/show_lineage.py` mostra o caminho); além disso, toda linha carrega a execução e o arquivo de origem.
 - **Observabilidade:** painel e alarmes no CloudWatch, avisos pelo EventBridge e SNS, execuções dos jobs na tabela de sistema `job_runs` do Glue. O que ver e onde: `docs/observability.md`.
-- **Consumo:** notebook Spark do Glue (`notebooks/consumption.ipynb`), só de leitura e só sobre dias fechados.
+- **Consumo:** por SQL no Amazon Redshift Serverless (gold e controle, com travas de custo; criado em homologação) e pelo notebook Spark do Glue (`notebooks/consumption.ipynb`), que traz o extrato consolidado e o analítico de um contrato. Os dois são só de leitura e só sobre dias fechados. O notebook ainda não foi executado na AWS; as consultas dos extratos foram conferidas no Spark local.
 - **Governança:** Lake Formation em modo híbrido: os jobs seguem com acesso por IAM (uma role por job, só com as camadas que usa) e quem consome o dado entra por etiquetas (camada, domínio, classificação), com as colunas que identificam o cliente restritas. Descrição de cada tabela e coluna no catálogo.
 - **Segurança:** criptografia com chave própria, só TLS, OIDC sem chave de acesso, limite de permissões nas roles que a esteira cria, análise estática e busca de segredos no CI. Macie, trilha de auditoria do CloudTrail e GuardDuty estão no Terraform, desligados por variável por causa do custo.
 - **Orquestração:** uma DAG do Airflow, pensada para o MWAA, que aqui roda num Airflow local em Docker; e, implantada pelo Terraform, uma máquina de estados do Step Functions com a mesma sequência de três jobs, disparada à mão. Sem agendamento em nenhuma das duas.
@@ -146,7 +155,7 @@ Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); q
 
 ## Limitações
 
-- **Executado na AWS só em homologação e com dados fictícios.** Produção está implantada e nunca rodou um job. As medições são de 1 milhão e 10 milhões de linhas; o volume do enunciado (300 milhões por dia) não foi exercitado, e o dimensionamento de produção continua sendo estimativa. Ainda não exercitados na conta: a leitura governada pelo Lake Formation, as estatísticas de coluna, o notebook de consumo e o caminho de origem em Parquet.
+- **Executado na AWS só em homologação e com dados fictícios.** Produção está implantada numa versão anterior e nunca rodou um job. As medições vão até 32 milhões de linhas num dia; o volume do enunciado (300 milhões por dia) não foi executado, e o custo e o dimensionamento de produção são estimados a partir delas (`docs/architecture.md`, seção 7). Ainda não exercitados na conta: o notebook de consumo, o perfil de leitura de auditoria e o otimizador de tabelas; as estatísticas de coluna foram geradas para uma tabela da gold.
 - **O avaliador local de regras não é o Glue Data Quality:** cobre só os tipos de regra usados nos arquivos e pode divergir do serviço em casos de borda. Serve à demonstração e aos testes das regras.
 - **A avaliação de qualidade olha só o dia processado**, para o tempo dela não crescer com o histórico. A unicidade contra os dias anteriores é garantida pelo job da silver. Uma regra reprovada faz o job da camada rodar duas vezes antes de a falha ser definitiva (os jobs têm uma nova tentativa no Glue).
 - **Governança em duas etapas:** a restrição das colunas pessoais e a manutenção automática das tabelas só entram depois que os jobs criam as tabelas (variável `tabelas_criadas`). Consumir pelo Lake Formation exige um motor que leia Iceberg V3.
@@ -154,18 +163,19 @@ Arquitetura, escala e custo em [`docs/architecture.md`](docs/architecture.md); q
 - **O fechamento é convenção para o consumidor:** nada obriga a consultar a tabela de controle.
 - **Sem trava entre execuções simultâneas:** a serialização é do orquestrador.
 - **Reprocessar um dia obriga a refazer os seguintes**, em ordem.
-- **A tabela de ids da unicidade global só foi testada localmente.** O ganho dela aparece com vários dias de volume alto, o que não foi medido; o número de baldes de produção é estimativa.
+- **A tabela de ids da unicidade global rodou em homologação com poucos dias de histórico.** O ganho dela aparece com vários dias de volume alto, o que não foi medido; o número de baldes de produção é estimativa.
+- **Métricas extraídas do log podem perder pontos:** quando duas linhas de log chegam juntas ao CloudWatch, o filtro de métrica não as conta (`docs/observability.md`). Os alertas de falha não dependem disso.
 - **Linha com data válida de outro dia** não é gravada pelo processamento do dia; com landing por dia, ela aparece só numa contagem do log (ver `docs/quarantine.md`).
 - **Origem Parquet:** validada pela presença das 12 colunas; um TIMESTAMP gravado como instante é lido no fuso de Brasília.
-- **Leitor de CSV:** linha em branco é ignorada sem contagem; aspa solta na última coluna é absorvida; o cabeçalho é comparado sem diferenciar maiúsculas, aceita arquivo compactado (`.gz`) e marca de ordem de bytes (BOM).
+- **Leitor de CSV:** linha em branco é ignorada sem contagem; aspa solta na última coluna é absorvida; o cabeçalho é comparado sem diferenciar maiúsculas, aceita arquivo compactado (`.gz`) e marca de ordem de bytes (BOM). A conferência de cabeçalho só pula o arquivo que o Spark não lê por causa do nome (o que começa com `.` ou com `_` sem `=`, como `_SUCCESS`); ela confere a mais, nunca a menos: um arquivo vazio, ou um arquivo dentro de pasta que o Spark ignora, bloqueia o dia se não tiver o cabeçalho do contrato.
 - **Linha rejeitada na bronze não entra no saldo do dia.** Abaixo do limite o dia segue, e um alarme avisa de qualquer linha rejeitada; o valor do limite (15%) repete o da silver e deve ser calibrado com o dono do dado.
 - **Domínio COSIF sem vigência:** reprocessar um dia antigo usa o domínio atual.
-- **Retenção de 5 + 10 anos** está implementada para o arquivo de origem; para as tabelas Iceberg há só o desenho (`docs/architecture.md`, seção 8).
-- BI, MWAA e glossário de negócio (SageMaker Catalog) estão só no desenho. O Redshift Serverless de consumo está criado em homologação, com travas de custo; a leitura das tabelas por ele ainda não foi provada.
+- **Retenção de 5 + 10 anos:** as tabelas (o dado quente) não expiram; o arquivo de origem esfria sozinho quando não é lido e é apagado aos 15 anos; a camada fria das próprias tabelas Iceberg é só desenho (`docs/architecture.md`, seção 8).
+- BI, MWAA e glossário de negócio (SageMaker Catalog) estão só no desenho. O Redshift Serverless de consumo está criado em homologação, com travas de custo, e lê a gold e o controle; em produção ainda não existe.
 
 ## Próximos passos
 
-Deploy e teste de carga; avaliação de qualidade por database com detecção de anomalias; tabela de ids com bucket; branch de auditoria e visões de dias fechados; domínio COSIF com vigência; workers Graviton. Lista completa em `docs/architecture.md`.
+Um dia fechado em produção; teste de carga no volume do enunciado; métricas publicadas direto no CloudWatch; avaliação de qualidade por database; branch de auditoria e visões de dias fechados; domínio COSIF com vigência; workers Graviton. Lista completa em `docs/architecture.md`.
 
 ## Uso de IA
 
@@ -181,6 +191,11 @@ O que a IA errou e essa verificação pegou:
 - Pôs cache na bronze, onde só gastava memória, e gravava a tabela lida pelo cache antes das outras, invalidando-o.
 - Propôs timeouts que, com retry, estouravam a janela de 4 horas, e não tinha percebido que o operador padrão do Airflow não acompanha a nova tentativa feita pelo Glue (resolvido com um operador próprio).
 - Assumiu que o Athena consultaria as tabelas; ele não lê Iceberg V3.
+- Ligou na sessão inteira do Spark uma configuração que só servia ao cruzamento da tabela de ids: cada partição de dia passou a ser lida por uma tarefa só, e o dia de 32 milhões de linhas custou o dobro. Só a medição na AWS mostrou.
+- Deu a linhagem como conferida olhando só a existência dos nós no catálogo; os eventos estavam sendo negados por uma permissão.
+- Decidia a carga inicial da tabela de ids pela existência da tabela: se o job caísse entre criar a tabela e carregar o histórico, a nova tentativa do Glue pulava a carga em silêncio e ids repetidos entre dias passariam. Dois revisores independentes acharam pela leitura; hoje a carga é decidida pelo conteúdo, com teste.
+- Descreveu nos documentos as regras de alerta na amostra com números do arquivo bruto (média de 2,13 contratos por conta), quando a regra avalia a tabela por dia (1,38, 1,72 e 2,06); o cálculo independente da revisão mostrou.
+- No Redshift de consumo: criou o namespace sem a chave do domínio (a análise estática barrou), configurou dois limites de uso com desligamento (o serviço aceita um) e apostou numa regra de linhas lidas que não interrompe a leitura do lake (a prova mostrou).
 - Pôs o portão de qualidade só no orquestrador: quem disparasse a gold à mão passava por cima. Foi para a tabela de controle.
 - Escreveu a regra de data futura das regras DQDL com conversão para data, que dependia do fuso de quem avalia: num avaliador em UTC, reprovaria lançamentos válidos da noite.
 

@@ -1,6 +1,6 @@
 # Observabilidade: o que é registrado, onde ver e como mostrar
 
-Tudo aqui usa serviço da AWS; o pipeline não mantém tabela ou painel próprio para isso. As imagens são do ambiente de homologação, em 2026-12-08, depois das execuções de teste com 1 milhão e 10 milhões de linhas fictícias.
+Tudo aqui usa serviço da AWS; o pipeline não mantém tabela ou painel próprio para isso. As imagens são do ambiente de homologação, em 2026-12-08, depois das execuções de teste com 1 milhão e 10 milhões de linhas fictícias; as execuções de 32 milhões de linhas e com origem em Parquet vieram depois e não aparecem nelas.
 
 | O que se quer saber | Serviço da AWS | Onde ver |
 |---|---|---|
@@ -10,7 +10,7 @@ Tudo aqui usa serviço da AWS; o pipeline não mantém tabela ou painel próprio
 | Linhas por camada, quarentena | Log estruturado dos jobs no CloudWatch Logs, com filtros de métrica | Painel, "Volume do dia por camada" e "fração de linhas em quarentena" |
 | Regras de qualidade aprovadas e reprovadas | AWS Glue Data Quality | Painel; aba *Data quality* de cada tabela |
 | De onde veio cada tabela e cada coluna | Linhagem do AWS Glue Data Catalog (OpenLineage, nativa do Glue 6.1) | Aba *Lineage* da tabela; `scripts/aws/show_lineage.py` |
-| Um número fugiu do padrão dos dias anteriores | Detecção de anomalias do AWS Glue Data Quality (estatísticas do bloco `Analyzers` de cada arquivo de regras) | Aba *Data quality* da tabela, gráfico de cada estatística; precisa de pelo menos três execuções |
+| Um número fugiu do padrão dos dias anteriores | Detecção de anomalias do AWS Glue Data Quality (estatísticas do bloco `Analyzers` de cada arquivo de regras) | Aba *Data quality* da tabela, gráfico de cada estatística; precisa de pelo menos três execuções. Em homologação apontou a queda de 32 milhões para 200 mil linhas entre dois dias (`aws glue get-data-quality-result`, campo `Observations`) |
 | Algo saiu do normal | CloudWatch Alarms e EventBridge, com aviso por e-mail (SNS) | Lista de alarmes abaixo |
 
 ## Painel do CloudWatch (`saldo-contrato-<ambiente>-fechamento`)
@@ -27,7 +27,7 @@ Execuções do fechamento por resultado:
 
 ![Execuções do fechamento](img/observability/closing-runs.png)
 
-Regras do Glue Data Quality por avaliação:
+Regras do Glue Data Quality por avaliação (o número da conta foi ocultado na legenda):
 
 ![Regras de qualidade](img/observability/data-quality-rules.png)
 
@@ -39,7 +39,7 @@ Duração de cada job, medida pelo próprio job:
 
 | Alarme ou regra | Dispara quando | Serviço |
 |---|---|---|
-| `sem-fechamento` | Nenhum dia fechado nas últimas 26 horas | CloudWatch Alarm sobre a métrica `DiaFechado` |
+| `sem-fechamento` | Nenhum dia fechado nas últimas 26 horas. Existe, mas não notifica em nenhum ambiente enquanto não houver execução agendada (`execucao_diaria`) | CloudWatch Alarm sobre a métrica `DiaFechado` |
 | `<job>-perto-do-limite-de-tempo` (um por job) | O job terminou, mas usou mais de 80% do limite de tempo | CloudWatch Alarm |
 | `variacao-de-volume` | O volume do dia na silver mudou muito em relação ao dia anterior | CloudWatch Alarm |
 | `quarentena-alta` | Fração em quarentena acima do nível de aviso | CloudWatch Alarm |
@@ -58,6 +58,15 @@ Para listar o estado atual:
 aws cloudwatch describe-alarms --alarm-name-prefix saldo-contrato-<ambiente> \
   --query 'MetricAlarms[].[AlarmName,StateValue]' --output table
 ```
+
+### Limitação conhecida: ponto de métrica que se perde
+
+As métricas do pipeline (linhas por camada, quarentena, rejeitadas, duração do job, dia fechado) são extraídas do log por filtros de métrica do CloudWatch Logs. O filtro com padrão JSON só reconhece um evento de log que seja **um** objeto JSON. Quando o job escreve duas linhas no mesmo instante, a entrega de log do Glue às vezes as junta num único evento, e o filtro não conta nenhuma das duas.
+
+- **Medido em homologação:** 4 de 155 eventos em 30 horas, sempre no fim do job (o último evento do job e o da linhagem saem juntos). Faltaram os pontos de `ContratosGold` e `DuracaoDoJob` das duas últimas execuções da gold e, uma vez, o `DiaFechado`.
+- **O que não é afetado:** o evento continua no log, com todos os campos; o fechamento do dia está na tabela de controle; os avisos de job com falha, de regra de qualidade reprovada e de fechamento sem sucesso vêm de eventos dos serviços no EventBridge, não do log.
+- **O que é afetado:** os gráficos do painel e os alarmes que leem essas métricas (`sem-fechamento`, `variacao-de-volume`, `quarentena-alta`, `linhas-rejeitadas`, `perto-do-limite-de-tempo`) podem não ver uma execução.
+- **Correção prevista, não implementada:** o job publicar essas métricas direto no CloudWatch (`PutMetricData`), sem depender do formato do evento de log. Conferir um evento contra o filtro: `aws logs test-metric-filter`.
 
 ## Linhagem
 
@@ -104,7 +113,7 @@ Dois cuidados que a experiência em homologação deixou:
 
 ## Execuções dos jobs por SQL (`job_runs`)
 
-A tabela de sistema é ligada uma vez por conta e região (`infra/bootstrap/README.md`). Uma linha por execução de job que chegou ao estado final; a AWS gerencia a tabela e ninguém na conta altera uma linha.
+A tabela de sistema é ligada uma vez por conta e região (`infra/bootstrap/README.md`). Em homologação ela está ligada e é atualizada minutos depois de cada execução (vista pela API do S3 Tables), mas ainda não foi consultada por SQL: falta integrar o S3 Tables ao Glue Data Catalog, outro passo único por conta, para o catálogo `s3tablescatalog/aws-glue` existir. Uma linha por execução de job que chegou ao estado final; a AWS gerencia a tabela e ninguém na conta altera uma linha.
 
 ```sql
 SELECT * FROM "s3tablescatalog/aws-glue"."metadata"."job_runs" LIMIT 100

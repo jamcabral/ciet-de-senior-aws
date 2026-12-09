@@ -1,10 +1,10 @@
 # O que a role de deploy pode fazer. Tudo o que o módulo principal (infra/pipeline) cria tem o
 # prefixo "saldo-contrato-<ambiente>"; a role só mexe em recursos com esse prefixo.
 #
-# PONTO DE PARTIDA, ainda não exercitado numa conta real. O Prescriptive Guidance manda começar
-# restrito e abrir conforme a necessidade: no primeiro plan/apply, o que faltar aparece como
-# AccessDenied e entra aqui; depois, o IAM Access Analyzer gera a política a partir do que a
-# role de fato chamou (CloudTrail), para apertar o que sobrou.
+# Exercitado pela esteira nas duas contas. O Prescriptive Guidance manda começar restrito e abrir
+# conforme a necessidade: o que faltou apareceu como AccessDenied no plan/apply e entrou aqui.
+# Próximo passo: o IAM Access Analyzer gera a política a partir do que a role de fato chamou
+# (CloudTrail), para apertar o que sobrou.
 locals {
   regiao_conta = "${var.regiao}:${var.conta_id}"
   camadas      = ["bronze", "silver", "gold", "controle"]
@@ -208,7 +208,7 @@ data "aws_iam_policy_document" "deploy_apoio" {
 }
 
 # Política gerenciada (e não embutida na role): as políticas embutidas de uma role somam no máximo
-# 10.240 caracteres, e as quatro da role de deploy passam disso. Cada gerenciada pode ter até
+# 10.240 caracteres, e as cinco da role de deploy passam disso. Cada gerenciada pode ter até
 # 6.144, e a role de deploy não consegue alterá-las (negação "NaoMexerEmPoliticasGerenciadas").
 resource "aws_iam_policy" "deploy_infra" {
   name        = "${local.prefixo}-deploy-infraestrutura"
@@ -222,7 +222,7 @@ resource "aws_iam_role_policy_attachment" "deploy_infra" {
 }
 
 # Política gerenciada (e não embutida na role): as políticas embutidas de uma role somam no máximo
-# 10.240 caracteres, e as quatro da role de deploy passam disso. Cada gerenciada pode ter até
+# 10.240 caracteres, e as cinco da role de deploy passam disso. Cada gerenciada pode ter até
 # 6.144, e a role de deploy não consegue alterá-las (negação "NaoMexerEmPoliticasGerenciadas").
 resource "aws_iam_policy" "deploy_apoio" {
   name        = "${local.prefixo}-deploy-roles-logs-e-alertas"

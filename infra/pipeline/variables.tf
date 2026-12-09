@@ -91,7 +91,7 @@ variable "registrar_eventos_spark" {
 }
 
 variable "motor_qualidade" {
-  description = "Como o portão chama o Glue Data Quality. transform: o transform EvaluateDataQuality roda dentro do job de qualidade, sobre o dia já lido (o modo que a AWS indica para pipelines; sem segundo cluster). catalogo: o job pede ao serviço uma avaliação da tabela do Data Catalog e espera (o serviço sobe um cluster próprio)."
+  description = "Como o job de reavaliação avulsa (qualidade) chama o Glue Data Quality; os jobs de camada usam sempre o transform, dentro do próprio job. transform: o transform EvaluateDataQuality roda dentro do job de qualidade, sobre o dia já lido (o modo que a AWS indica para pipelines; sem segundo cluster). catalogo: o job pede ao serviço uma avaliação da tabela do Data Catalog e espera (o serviço sobe um cluster próprio)."
   type        = string
   default     = "catalogo"
 
@@ -125,7 +125,7 @@ variable "landing_dias_ate_arquivar" {
 }
 
 variable "baldes_de_id" {
-  description = "Em quantos baldes a tabela de ids publicados (silver.id_publicado) é dividida. A unicidade de id_transacao é global, contra todos os dias anteriores; a tabela de ids, dividida pelo próprio id, deixa o Spark cruzar os ids do dia com o histórico balde a balde, sem embaralhar o histórico. Vale na criação da tabela: mudar depois exige recriá-la. Dimensionar para baldes de centenas de MB por dia de dados."
+  description = "Em quantos baldes a tabela de ids publicados (silver.id_publicado) é dividida. A unicidade de id_transacao é global, contra todos os dias anteriores; a tabela de ids, dividida pelo próprio id, deixa o Spark cruzar os ids do dia com o histórico balde a balde, sem embaralhar o histórico. Vale na criação da tabela: mudar depois exige recriá-la. Dimensionar pelo acumulado: cada balde é lido por uma tarefa, com todos os ids já publicados nele (em produção, 512 baldes dão cerca de 20 MB por balde por dia e alguns GB por balde em um ano)."
   type        = number
   default     = 16
 
@@ -151,8 +151,9 @@ variable "jobs" {
     bronze = { worker_type = "G.1X", number_of_workers = 2, timeout_minutos = 25, max_retries = 1, shuffle_partitions = 8 }
     silver = { worker_type = "G.1X", number_of_workers = 2, timeout_minutos = 40, max_retries = 1, shuffle_partitions = 8 }
     gold   = { worker_type = "G.1X", number_of_workers = 2, timeout_minutos = 25, max_retries = 1, shuffle_partitions = 8 }
-    # Portão de qualidade de cada camada: o job só pede a avaliação ao Glue Data Quality, espera e
-    # registra a etapa. Sem nova tentativa: regra reprovada não melhora rodando de novo.
+    # Reavaliação avulsa de uma camada (fora do fechamento): o job só pede a avaliação ao Glue Data
+    # Quality, espera e registra a etapa. Sem nova tentativa: é disparado à mão, e quem dispara vê
+    # o resultado.
     qualidade = { worker_type = "G.1X", number_of_workers = 2, timeout_minutos = 12, max_retries = 0, shuffle_partitions = 8 }
   }
   validation {

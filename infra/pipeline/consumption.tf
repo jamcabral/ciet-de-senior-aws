@@ -12,13 +12,17 @@
 #   2. tempo máximo por consulta: como o custo é capacidade x tempo, isto é um teto em dólar por
 #      consulta. Com 4 RPUs e 750 s: 4 x 750 / 3600 x US$ 0,5976 (São Paulo) = US$ 0,50.
 #      A consulta é interrompida ao bater o limite; o tempo que rodou é cobrado;
-#   3. corte por linhas lidas (max_scan_row_count): a consulta que passa de N linhas num passo de
-#      leitura é interrompida logo que passa, sem esperar o tempo máximo. É o que segura o
-#      "SELECT * sem WHERE": ele custa a cobrança mínima de 60 s (4 x 60 / 3600 x US$ 0,5976 =
-#      US$ 0,04), não US$ 0,50. Antes de começar não há trava: nem o Redshift nem o Athena recusam
-#      uma consulta pelo custo previsto; os dois interrompem ao atingir o limite e cobram o que
-#      rodou (Redshift: "Billing for Amazon Redshift Serverless", consultas canceladas; Athena:
-#      "Configure per-query and per-workgroup data usage controls");
+#   3. corte por linhas lidas (max_scan_row_count): regra do serviço para interromper a consulta
+#      que lê linhas demais. ATENÇÃO, medido em homologação: ela NÃO interrompeu consultas sobre as
+#      tabelas do lake. Três consultas sem filtro leram 65 milhões de linhas (corte de 50 milhões)
+#      e terminaram em 2 a 11 segundos. A lista de métricas do Serverless não tem métrica de
+#      leitura externa (as "spectrum_scan_*" são do provisionado). A regra fica configurada, mas
+#      quem protege a leitura do lake é o tempo máximo (item 2). Na prática, a consulta sem filtro
+#      custou a cobrança mínima de 60 s (4 x 60 / 3600 x US$ 0,5976 = US$ 0,04). Antes de começar
+#      não há trava: nem o Redshift nem o Athena recusam uma consulta pelo custo previsto; os dois
+#      interrompem ao atingir o limite e cobram o que rodou (Redshift: "Billing for Amazon
+#      Redshift Serverless", consultas canceladas; Athena: "Configure per-query and
+#      per-workgroup data usage controls");
 #   4. limite mensal de RPU-hora (8 RPU-hora = US$ 4,78): ao bater, as consultas de usuário são
 #      desligadas até o mês seguinte. É um só: o serviço aceita um único limite com a ação de
 #      desligar por workgroup (um segundo é recusado com "Only one DISABLE usage limit allowed
@@ -201,6 +205,8 @@ locals {
   esquemas_de_consumo = local.redshift == 1 ? { gold = "contabilidade", controle = "contabilidade" } : {}
 
   # ARN montado pelo nome, e não lido do recurso: assim o texto do SQL é conhecido já no plano.
+  # Limite conhecido: com IF NOT EXISTS, trocar o perfil de um esquema neste mapa reexecuta o SQL
+  # mas não altera o esquema que já existe; a troca exige apagar o esquema antes (DROP SCHEMA).
   sql_do_esquema_externo = {
     for esquema, perfil in local.esquemas_de_consumo : esquema =>
     "CREATE EXTERNAL SCHEMA IF NOT EXISTS ${esquema} FROM DATA CATALOG DATABASE '${esquema}' IAM_ROLE 'arn:${local.particao}:iam::${local.conta}:role/${local.prefixo}-leitor-${perfil}'"

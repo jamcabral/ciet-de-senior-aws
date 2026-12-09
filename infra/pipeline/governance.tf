@@ -25,7 +25,7 @@ variable "habilitar_lake_formation" {
 }
 
 variable "tabelas_criadas" {
-  description = "Ligar depois que os jobs criaram as tabelas (primeiro fechamento): etiqueta as colunas pessoais e liga o otimizador das tabelas. Em hml fica desligado: a esteira apaga as tabelas a cada validação."
+  description = "Ligar depois que os jobs criaram as tabelas (primeiro fechamento): etiqueta as colunas pessoais e liga o otimizador das tabelas. Em hml fica desligado: o que os jobs gravam expira em 7 dias."
   type        = bool
   default     = false
 }

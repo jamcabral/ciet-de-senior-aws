@@ -82,14 +82,15 @@ Regra nova: entra no arquivo DQDL da camada, com teste. Só use tipos de regra e
 
 | Item | Situação |
 |---|---|
-| Conjuntos de regras, role de avaliação, regras de evento | Implantados em homologação e em produção |
-| Portão dentro do job, pelo transform | Executado em homologação nas três camadas, em tabelas Iceberg V3, com 10 milhões e com 32 milhões de linhas fictícias: 6, 15 e 12 regras aprovadas; resultados publicados no serviço; `dia_fechado` emitido pelo job da gold |
-| Regras de alerta | Avaliadas em homologação; nos dados fictícios as duas passaram. Na amostra do desafio (só local) a média é 2,13 e o alerta da média dispara |
-| Detecção de anomalias | A opção `observations.scope` foi aceita. **Ainda não foi vista apontando um desvio**: precisa de três execuções |
+| Conjuntos de regras das três camadas e role de avaliação | Implantados em homologação e em produção |
+| Conjunto de regras de alerta e regra de evento `qualidade-reprovada-no-job` | Só em homologação. Produção está num commit anterior e ainda não os tem |
+| Portão dentro do job, pelo transform | Executado em homologação nas três camadas, em tabelas Iceberg V3, com 10 milhões e com 32 milhões de linhas fictícias e com origem em Parquet (200 mil linhas): 6, 15 e 12 regras aprovadas; resultados publicados no serviço; `dia_fechado` emitido pelo job da gold. Cinco dias fechados: 2026-12-07 a 2026-12-11 |
+| Regras de alerta | Avaliadas em homologação; nos dados fictícios as duas passaram. Na amostra do desafio (só local) a média por dia é 1,38, 1,72 e 2,06 e o alerta da média dispara nos três dias; o da cerca dispara nos dias 20 e 21 (383 e 1.039 contas) |
+| Detecção de anomalias | Vista apontando desvios em homologação: no dia de 200 mil linhas que veio depois dos dias de 32 milhões, as observações registraram a contagem de linhas abaixo do limite inferior aprendido na bronze e na silver (200.000 contra 23,3 milhões), o número de agências distintas (1 contra o mínimo de 23), a média do valor do lançamento e a soma do movimento na gold. A observação não bloqueia o dia; fica no resultado (`aws glue get-data-quality-result`, campo `Observations`) |
 | Uma reprovação de verdade na conta | **Nunca aconteceu.** Os passos do runbook para regra reprovada são os esperados, não os conferidos |
-| E-mail de alerta de qualidade | **Chegada não confirmada** |
+| E-mail de alerta de qualidade | Nenhuma regra reprovou depois da assinatura, então não houve o que enviar. Assinatura do tópico confirmada |
 | Motor `catalogo` | Rodou em homologação numa medição anterior, com o portão ainda em job separado. Num desses testes o portão da gold falhou por enviar dois conjuntos de regras no mesmo pedido (o serviço aceita um); corrigido. Um analisador inválido (`Maximum`) também foi recusado pelo serviço; corrigido |
-| Custo do portão | Com 32 milhões de linhas, os portões somaram 1.739 s contra 1.326 s de trabalho dos jobs. Causa encontrada e corrigida no código ([glue-jobs.md](glue-jobs.md)); **falta medir de novo** |
+| Custo do portão | Na primeira execução de 32 milhões de linhas, os portões somaram 1.739 s contra 1.326 s de trabalho dos jobs. Causa encontrada e corrigida no código ([glue-jobs.md](glue-jobs.md)). **Medido de novo depois da correção**, com os mesmos 32 milhões: 43 s na bronze (job de 209 s), 204 s na silver (695 s) e 267 s na gold (654 s) |
 | Produção | Nenhuma avaliação rodou. `workers_avaliacao = 20` e o prazo de 8 minutos são estimativa não medida |
 
 ## O que mais o serviço oferece e não usamos

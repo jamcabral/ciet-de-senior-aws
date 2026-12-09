@@ -173,6 +173,9 @@ def executar(argv: list[str] | None = None) -> None:
         control.concluir(spark, dia, control.GOLD, p.run_id)
         # Marca o fim das escritas: o tempo até 'portao_de_qualidade' é o custo do portão.
         log.info("escritas_concluidas", duracao_s=round(time.monotonic() - inicio, 1))
+        # O portão relê a gold já gravada, não estes DataFrames: libera a memória antes dele.
+        while em_cache:
+            em_cache.pop().unpersist()
         # Portão de qualidade da gold, neste mesmo job: aprovada, o dia está fechado.
         regras = quality_gate.portao_da_camada(
             spark, log, "gold", dia, p.run_id, p.ambiente, f"{p.prefixo_regras}-gold"

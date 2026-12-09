@@ -2,7 +2,7 @@
 #
 # Não cria métrica nenhuma: só mostra as que já existem (as dos jobs Glue, ligadas em jobs.tf por
 # --enable-metrics e --enable-observability-metrics; as do Step Functions, publicadas pelo
-# serviço; as duas dos filtros de métrica de observability.tf; as do Glue Data Quality).
+# serviço; as dos filtros de métrica de observability.tf e monitoring_execution.tf; as do Glue Data Quality).
 #
 # Custo: a camada gratuita do CloudWatch cobre 3 painéis com até 50 métricas cada; este usa
 # menos de 20 (página "Amazon CloudWatch Pricing", "Free tier", "Dashboards").
@@ -175,8 +175,8 @@ resource "aws_cloudwatch_dashboard" "fechamento" {
       # --- Linha 4: Glue Data Quality (portão de cada camada) ---
       # A documentação confirma os nomes das métricas e o namespace, mas não lista os nomes das
       # dimensões ("per table, per ruleset"). Por isso a busca é pelo nome da métrica, sem citar
-      # dimensão: o nome só existe no namespace "Glue Data Quality", e os três conjuntos
-      # de regras da conta (bronze, silver, gold) são deste pipeline. As métricas só são publicadas se a avaliação for iniciada com a opção
+      # dimensão: o nome só existe no namespace "Glue Data Quality", e os conjuntos
+      # de regras da conta (bronze, silver, gold e o de alerta da gold) são deste pipeline. As métricas só são publicadas se a avaliação for iniciada com a opção
       # CloudWatchMetricsEnabled; sem ela, este gráfico fica vazio.
       {
         type   = "metric"

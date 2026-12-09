@@ -168,6 +168,36 @@ def test_tabela_de_ids_criada_depois_carrega_os_ids_que_a_silver_ja_tinha(spark,
     assert spark.table(published_ids.PUBLICADOS).count() == 2  # "x" do dia 20 e "w" do dia 21
 
 
+def test_queda_entre_criar_a_tabela_de_ids_e_carregar_o_historico_nao_pula_a_carga(spark, cenario):
+    """O job caiu depois de criar a tabela de ids e antes de carregar o histórico: a nova tentativa
+    encontra a tabela criada e vazia. A carga é decidida pelo conteúdo (nenhum commit de dado), não
+    pela existência da tabela; decidida pela existência, o id repetido do dia anterior passaria."""
+    cenario.gravar_origem([lancamento("x", D1), lancamento("x", D2), lancamento("w", D2)])
+    _rodar(cenario, D1)
+    for tabela in (published_ids.PUBLICADOS, published_ids.CANDIDATOS):
+        spark.sql(f"DROP TABLE {tabela} PURGE")
+    # O estado que a queda deixa: as duas tabelas criadas, sem nenhum dado (com uma silver que
+    # não existe, preparar cria as tabelas e não carrega nada).
+    published_ids.preparar(spark, 16, "glue_catalog.silver.nao_existe")
+    assert spark.table(published_ids.PUBLICADOS).count() == 0
+    _rodar(cenario, D2, limite_quarentena="0.9")
+    assert _ids(spark, silver_job.SILVER, D2) == ["w"]
+    assert spark.table(published_ids.PUBLICADOS).count() == 2  # "x" do dia 20 e "w" do dia 21
+
+
+def test_tabela_de_ids_recriada_carrega_todos_os_dias_da_silver(spark, cenario):
+    """A carga inicial traz a silver inteira, não só os dias anteriores ao dia em processamento:
+    se a primeira execução depois de recriar a tabela for o reprocesso de um dia do meio, os ids
+    dos dias posteriores não ficam de fora."""
+    cenario.gravar_origem([lancamento("a", D1), lancamento("b", D2)])
+    _rodar(cenario, D1)
+    _rodar(cenario, D2)
+    for tabela in (published_ids.PUBLICADOS, published_ids.CANDIDATOS):
+        spark.sql(f"DROP TABLE {tabela} PURGE")
+    published_ids.preparar(spark, 16, silver_job.SILVER)
+    assert _ids(spark, published_ids.PUBLICADOS) == ["a", "b"]
+
+
 def test_o_cruzamento_com_os_ids_publicados_nao_embaralha_o_historico(spark, cenario):
     """As duas tabelas têm a mesma divisão em baldes: o Spark cruza balde a balde. Um Exchange
     no plano significaria reler e embaralhar todos os ids já publicados a cada dia."""

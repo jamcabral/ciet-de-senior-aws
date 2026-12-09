@@ -6,7 +6,7 @@ Contexto comum a todos:
 
 - Duas contas AWS, uma por ambiente (`hml` e `prd`), em `sa-east-1`. Os recursos levam o prefixo `saldo-contrato-<ambiente>`.
 - Toda a infraestrutura é Terraform: `infra/pipeline` (aplicado pela esteira), `infra/bootstrap` (uma vez por conta, à mão) e `infra/cost-guardrail` (conta de gerenciamento, não aplicado).
-- Homologação rodou o pipeline com dados fictícios. Produção está implantada e nenhum job rodou lá.
+- Homologação rodou o pipeline com dados fictícios (cinco dias fechados, até 32 milhões de linhas num dia). Produção está implantada num commit anterior ao de homologação (sem o Redshift de consumo, entre outras diferenças) e nenhum job rodou lá.
 - Nos comandos, `<ambiente>` é `hml` ou `prd`, `<conta>` é o ID da conta e `<perfil>` é o perfil da AWS CLI com acesso a ela.
 
 | Serviço | Responsabilidade neste projeto | Arquivo |
@@ -20,10 +20,10 @@ Contexto comum a todos:
 | Apache Airflow e Amazon MWAA | Mesma sequência numa DAG; roda num Airflow local, o ambiente MWAA não é provisionado | [airflow-mwaa.md](airflow-mwaa.md) |
 | Amazon CloudWatch | Logs dos jobs, métricas extraídas do log, alarmes e painel do fechamento | [cloudwatch.md](cloudwatch.md) |
 | Amazon EventBridge e Amazon SNS | Transformam falha de job, regra reprovada e fechamento sem sucesso em aviso por e-mail | [eventbridge-sns.md](eventbridge-sns.md) |
-| AWS IAM, OIDC e AWS KMS | Uma role por job, limite de permissões, role de deploy assumida pelo GitHub sem chave, chave de criptografia do domínio | [iam-oidc-kms.md](iam-oidc-kms.md) |
+| AWS IAM, OIDC e AWS KMS | Uma role por job, limite de permissões, role de deploy assumida pelo GitHub sem chave (cinco políticas gerenciadas), chave de criptografia do domínio | [iam-oidc-kms.md](iam-oidc-kms.md) |
 | AWS Budgets e AWS Organizations | Uma conta por ambiente, alerta de orçamento por conta e freio de gasto (escrito, não aplicado) | [budgets-organizations.md](budgets-organizations.md) |
-| Consumo: Glue (notebook), Amazon Redshift, Amazon Athena | Como o dado fechado é lido hoje e o que está só no desenho | [consumo-redshift-athena.md](consumo-redshift-athena.md) |
-| GitHub Actions e Terraform (CI/CD) | Testa o código e implanta a infraestrutura, uma branch por ambiente; o AWS CloudFormation não é usado | [cicd-github-actions-terraform.md](cicd-github-actions-terraform.md) |
+| Consumo: Glue (notebook), Amazon Redshift, Amazon Athena | Como o dado fechado é lido: Redshift Serverless (criado e exercitado em homologação), notebook Spark (escrito, nunca executado) e por que o Athena não é usado | [consumo-redshift-athena.md](consumo-redshift-athena.md) |
+| GitHub Actions e Terraform (CI/CD) | Testa o código (332 testes, Terraform, DAG, gitleaks e Checkov) e implanta a infraestrutura, uma branch por ambiente; o AWS CloudFormation não é usado | [cicd-github-actions-terraform.md](cicd-github-actions-terraform.md) |
 
 Serviços que estão no Terraform e desligados por variável, por custo (Amazon Macie, trilha de eventos de dados do AWS CloudTrail, Amazon GuardDuty): ver `infra/pipeline/security.tf` e a seção de segurança de [`../architecture.md`](../architecture.md). Não têm arquivo próprio porque nunca foram ligados.
 

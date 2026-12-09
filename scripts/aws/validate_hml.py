@@ -10,10 +10,11 @@ Passos:
    DROP TABLE ... PURGE, porque aqui não há Spark e as roles dos jobs não podem apagar tabela.
    No bucket versionado, apagar só marca o arquivo como excluído; quem apaga de vez é a
    expiração do bucket.
-2. Para cada dia da amostra, em ordem, nos jobs Glue de homologação, a mesma sequência da
-   máquina de estados e da DAG: bronze, qualidade da bronze, silver, qualidade da silver, gold,
-   qualidade da gold. O job de qualidade pede a avaliação ao AWS Glue Data Quality e só termina
-   bem com todas as regras aprovadas; o dia só fecha com a gold aprovada.
+2. Para cada dia da amostra, em ordem, nos jobs Glue de homologação: bronze, reavaliação da
+   bronze, silver, reavaliação da silver, gold, reavaliação da gold. Cada job de camada já termina
+   no portão de qualidade (é a sequência de três jobs da máquina de estados e da DAG); aqui o job
+   de reavaliação roda depois de cada um, para exercitar também esse caminho. Ele pede a avaliação
+   ao AWS Glue Data Quality e só termina bem com todas as regras aprovadas.
 3. Qualquer job que falhe (inclusive o de qualidade, por regra reprovada) encerra a validação ali.
 4. Lê do CloudWatch Logs os eventos que os jobs registraram e compara com os números de
    referência da amostra. (O Athena não lê Iceberg V3, então a conferência é pelo log dos jobs.)
@@ -213,8 +214,9 @@ def validar(
     registrar("Limpando o catálogo e o warehouse de homologação")
     limpar(glue, s3, bucket)
 
-    # Mesma ordem da máquina de estados e da DAG: cada camada e, em seguida, o seu portão de
-    # qualidade. Sem a aprovação de uma camada, a seguinte não roda.
+    # Cada job de camada (que já termina no portão de qualidade, como na máquina de estados e na
+    # DAG) e, em seguida, o job de reavaliação da mesma camada. Sem a aprovação de uma camada, a
+    # seguinte não roda.
     diferencas = []
     for dia in sorted(d for d in referencia if not d.startswith("_")):
         for etapa in ETAPAS:

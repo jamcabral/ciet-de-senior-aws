@@ -42,8 +42,8 @@ Na AWS, a mesma consulta roda no notebook Spark do Glue (`notebooks/consumption.
 | `Domínio COSIF ... vazio / sem a(s) coluna(s) / repetido` | Tabela de domínio com problema | Corrigir o arquivo de domínio; reexecutar a silver |
 | `Dia(s) anterior(es) sem silver concluída` / `ainda não fechado(s)` | Ordem quebrada: um dia anterior está pendente | Processar o dia pendente primeiro |
 | `Silver de ... não está concluída` | A silver do dia falhou ou não rodou | Reexecutar a silver, depois a gold |
-| `Totais de controle divergem` / `Saldo do dia ... difere` / `Grão quebrado` | Erro de cálculo ou de dado na gold | **Não forçar.** Nada foi gravado; investigar com engenharia |
-| `Grão quebrado: ... contrato aparece em mais de uma conta` | Um contrato mudou de conta entre dias | Reexecutar não resolve: a linha antiga vem do saldo anterior. Corrigir na origem e reprocessar a partir do dia da troca |
+| `Totais de controle divergem` / `Saldo do dia ... difere` | Erro de cálculo ou de dado na gold | **Não forçar.** Nada foi gravado; investigar com engenharia |
+| `Qualidade da gold reprovada` na regra de chave (`IsPrimaryKey "dt_referencia" "id_contrato"`) | O mesmo contrato apareceu duas vezes no dia: um contrato mudou de conta entre dias | Reexecutar não resolve: a linha antiga vem do saldo anterior. Corrigir na origem e reprocessar a partir do dia da troca |
 | `A tabela bronze ainda não existe` | Ambiente novo | Rodar a bronze primeiro |
 | Erro de infraestrutura (S3, timeout, falta de capacidade) | Transitório | Reexecutar |
 
@@ -54,7 +54,7 @@ Na AWS, a mesma consulta roda no notebook Spark do Glue (`notebooks/consumption.
 
 - O que os consumidores veem: o **último dia fechado**. O dia em processamento não está marcado como fechado.
 - Cada tabela muda por commit atômico: nenhuma tabela fica com um dia pela metade. Entre tabelas pode haver diferença momentânea, e é por isso que o consumo deve olhar o controle.
-- Tempo para refazer o dia inteiro: da ordem de 45 minutos em produção para os três jobs (estimativa; o portão de qualidade está dentro de cada job e o tempo dele em volume de produção não foi medido). Às 03:00 ainda cabem duas tentativas completas antes das 06:00 se os tempos ficarem na estimativa; se os jobs forem até o limite de tempo (90 minutos numa passagem), cabe uma só.
+- Tempo para refazer o dia inteiro: da ordem de uma hora em produção para os três jobs (estimativa a partir de medições em homologação com até 32 milhões de linhas, que levaram cerca de 29 minutos com 4 workers pequenos por job; o volume de produção não foi executado). Às 03:00 ainda cabem duas tentativas completas antes das 06:00 se os tempos ficarem na estimativa; se os jobs forem até o limite de tempo (90 minutos numa passagem), cabe uma só.
 - Se o problema for de dado e não houver correção a tempo: a decisão de publicar com ressalva ou atrasar o fechamento é do dono do dado (Squad Contábil), não da engenharia.
 
 ## Quarentena acima do limite
@@ -71,8 +71,8 @@ O portão rodou em homologação com todas as regras aprovadas; uma reprovação
 
 No fim do job de cada camada, o próprio job avalia o dia com o Glue Data Quality. É um portão: reprovada a bronze, a silver não roda; reprovada a silver, a gold não roda; reprovada a gold, o dia não fecha. Chegam dois avisos: o do serviço (resultado com regra reprovada) e o da falha do job da camada. Como os jobs de camada têm uma nova tentativa no Glue, a falha só é definitiva depois da segunda execução.
 
-1. Ver o resultado: o evento `job_falhou` do job da camada lista as regras reprovadas e o detalhe de cada uma; no console do Glue, a aba de qualidade da tabela (`bronze.lancamento_raw`, `silver.lancamento` ou `gold.saldo_contrato_diario`) mostra a nota e o histórico; no Step Functions, a execução para no estado do portão da camada.
-2. Se a avaliação não terminou (permissão, tempo): corrigir a causa e rodar o job de reavaliação (`<prefixo>-qualidade`, com `--camada <camada> --dt_processamento <dia>`), ou iniciar uma nova execução do dia no orquestrador (as camadas são refeitas, o que é seguro). O dado não está sob suspeita.
+1. Ver o resultado: o evento `job_falhou` do job da camada lista as regras reprovadas e o detalhe de cada uma; no console do Glue, a aba de qualidade da tabela (`bronze.lancamento_raw`, `silver.lancamento` ou `gold.saldo_contrato_diario`) mostra a nota e o histórico; no Step Functions, a execução termina no estado `<camada> falhou`.
+2. Se a avaliação não terminou (permissão, tempo): corrigir a causa e rodar o job de reavaliação (`<prefixo>-qualidade`, com `--camada <camada> --dt_processamento <dia>`), ou iniciar uma nova execução do dia no orquestrador (as camadas são refeitas, o que é seguro). O dado não está sob suspeita. Atenção ao job de reavaliação: ele reabre o portão do dia antes de avaliar, o que invalida as etapas seguintes desse dia e dos dias posteriores mesmo quando aprova; num dia que já tem dias fechados depois dele, esses dias têm de ser refeitos em ordem.
 3. Se uma regra reprovou: tratar como defeito do job da camada, e não como problema da origem (a quarentena já retirou as linhas reprovadas). Corrigir, reprocessar a camada do dia e repetir a avaliação. Os dias seguintes esperam, porque a ordem entre os dias é obrigatória.
 4. Não há como pular o portão disparando o job seguinte à mão: ele confere a etapa de qualidade na tabela de controle e bloqueia.
 
@@ -101,7 +101,7 @@ O que o script pode acusar:
 1. Origem não encontrada: o landing de homologação está vazio; enviar a amostra (`infra/bootstrap/README.md`, passo 6).
 2. Número diferente da referência: a mudança alterou o resultado. Se era a intenção, atualizar `scripts/aws/sample_reference.json` no mesmo pull request, com o porquê; se não era, é regressão.
 3. Um job interrompido por tempo foi parado pelo script; conferir no console do Glue antes de repetir.
-4. Linhagem ausente: conferir se a role do job tem `glue:PostLineageEvent` e se o job rodou no Glue 6.1; a linhagem pode levar alguns minutos para aparecer (o tempo real não foi medido).
+4. Linhagem ausente: conferir se a role do job tem `glue:PostLineageEvent` e se o job rodou no Glue 6.1; em homologação ela apareceu no catálogo logo depois de o job terminar. O evento `linhagem_publicada` no log do job confirma o envio; `linhagem_nao_publicada` traz o motivo.
 
 ## Testar em volume com dados fictícios
 
@@ -113,6 +113,41 @@ aws s3 sync /tmp/landing s3://<bucket de dados de hml>/landing/ --profile <perfi
 ```
 
 Subir o volume em degraus (1, 32, 320 agências) e olhar o custo de cada execução antes do degrau seguinte: as 320 agências são ~50 GB por dia. O Glue cobra por máquina ligada (DPU-hora), não por giga.
+
+## O arquivo do dia foi arquivado no landing (dia antigo)
+
+O landing guarda o arquivo como chegou e esfria sozinho: sem nenhum acesso por 90 dias, o arquivo vai para a camada de arquivamento do S3 Intelligent-Tiering (Archive Access); com 180 dias, para a Deep Archive Access. Arquivado, ele não pode ser lido na hora: a bronze de um dia antigo falha ao ler a origem. Antes de reprocessar, restaure os arquivos do dia.
+
+```bash
+# Em que camada está cada arquivo do dia (ArchiveStatus só aparece nos arquivados)
+aws s3api list-objects-v2 --bucket <bucket de dados> --prefix landing/fin_contabilidade_saldo_contrato/AAAA/MM/DD/ \
+  --query 'Contents[].Key' --output text | tr '\t' '\n' | while read chave; do
+    aws s3api head-object --bucket <bucket de dados> --key "$chave" --query '[StorageClass,ArchiveStatus,Restore]' --output text
+  done
+
+# Pedir a restauração de um arquivo (volta para a camada de acesso frequente; não se informa prazo em dias)
+aws s3api restore-object --bucket <bucket de dados> --key <chave do arquivo> --restore-request '{}'
+```
+
+A restauração padrão é gratuita no Intelligent-Tiering e costuma levar de 3 a 5 horas a partir da Archive Access e até 12 horas a partir da Deep Archive Access. O `head-object` mostra o andamento no campo `Restore`. Um dia reprocessado dentro de 90 dias do último acesso não passa por isso.
+
+## Consultar pelo Redshift Serverless de consumo
+
+- **Como entrar:** console do Amazon Redshift > Query editor v2 > workgroup `saldo-contrato-<ambiente>-consumo` > *Federated user*, banco `consumo`. Os esquemas `gold` e `controle` são criados pelo deploy. Exemplos de consulta em `docs/services/consumo-redshift-athena.md`.
+- **A consulta foi interrompida:** `sys_query_history` mostra o motivo. O tempo máximo por consulta é de 750 segundos (teto de US$ 0,50 com 4 RPUs); filtre pelo dia (`dt_referencia`) e consulte só dias fechados.
+- **"Query reached usage limit":** o limite mensal de 8 RPU-hora foi atingido e as consultas ficam desligadas até o mês seguinte. O uso aparece no console do workgroup (aba *Limits*) e na métrica `ChargedSeconds` do CloudWatch (`AWS/Redshift-Serverless`). Aumentar o limite é mudança de `redshift_rpu_hora_por_mes` no Terraform, pela esteira.
+- **Custo:** parado, o workgroup não cobra computação. Cada rajada de consultas paga no mínimo 60 segundos (US$ 0,04 com 4 RPUs em São Paulo).
+- **Mudar o tempo máximo ou o corte de linhas** recria o workgroup no deploy (cerca de dois minutos sem consulta); o banco e os esquemas não são afetados.
+
+## Refazer a tabela de ids (por exemplo, para mudar o número de baldes)
+
+A unicidade global usa `silver.id_publicado` (ids já publicados) e `silver.id_candidato` (ids do dia), divididas em baldes pelo id. O número de baldes (`baldes_de_id`) só vale na criação.
+
+1. Com o fechamento parado, **apagar as duas tabelas** (quem administra o catálogo; as roles dos jobs não apagam tabela) e mudar `baldes_de_id` pela esteira.
+2. Rodar a silver do próximo dia: ela recria as tabelas e carrega os ids de todos os dias já gravados em `silver.lancamento`, num commit só, antes de cruzar os ids do dia. Essa carga lê o histórico inteiro: em produção, fazer fora da janela diária.
+3. Se o job cair durante a carga, a nova tentativa a refaz (a carga acontece enquanto a tabela de ids não tiver nenhum commit de dado).
+
+**Não esvaziar a tabela com `DELETE` ou `TRUNCATE`:** a tabela fica com commits, a carga não é refeita e ids repetidos de dias anteriores passariam.
 
 ## Estatísticas de coluna das tabelas de consumo
 
@@ -169,9 +204,9 @@ No Airflow (local, com `make airflow-local AMBIENTE=<ambiente> PERFIL=<perfil>`,
 
 A DAG só tem agendamento se a variável `SALDO_AGENDAMENTO` estiver definida no ambiente do Airflow (num MWAA de produção, `0 22 * * *`). No Airflow local ela não é definida: despausar a DAG não cria nenhuma execução. Com agendamento, ao despausar a DAG o Airflow pode criar na hora uma execução para o horário agendado mais recente (comportamento não exercitado no Airflow 3); ative depois das 22:00 ou com o arquivo do dia anterior já no landing, senão a bronze falha por não encontrar a pasta do dia.
 
-A DAG chama os jobs `saldo-contrato-<ambiente>-<camada>` e, depois de cada um, o job `saldo-contrato-<ambiente>-qualidade` com a camada; o ambiente vem da variável `SALDO_AMBIENTE_AWS` (no Airflow local, o `AMBIENTE` do `make`; num MWAA, o script de inicialização). Sem ela, a DAG não é importada.
+A DAG chama os três jobs `saldo-contrato-<ambiente>-<camada>`, em ordem; o portão de qualidade de cada camada roda dentro do job dela, e o job `saldo-contrato-<ambiente>-qualidade` só é usado para reavaliar uma camada à mão. O ambiente vem da variável `SALDO_AMBIENTE_AWS` (no Airflow local, o `AMBIENTE` do `make`; num MWAA, o script de inicialização). Sem ela, a DAG não é importada.
 
-Custo: em produção, cada dia de atraso a refazer custa uma execução completa (~20 DPU-hora, estimativa).
+Custo: em produção, cada dia de atraso a refazer custa uma execução completa (9,7 a 14,9 DPU-hora, estimativa de `docs/architecture.md`, seção 7).
 
 ## Desfazer uma publicação errada
 
@@ -188,7 +223,7 @@ Na AWS, com a manutenção automática das tabelas ligada, os snapshots são gua
 
 ## Apagar o ambiente e parar de gastar
 
-O que gera custo neste projeto: execuções de job do Glue e avaliações do Glue Data Quality (só enquanto rodam), o que está guardado no S3, a chave KMS e os logs. Não há nada ligado 24 horas.
+O que gera custo neste projeto: execuções de job do Glue e avaliações do Glue Data Quality (só enquanto rodam), as consultas no Redshift Serverless de consumo (só enquanto rodam, com limite mensal), o que está guardado no S3, a chave KMS e os logs. Não há nada ligado 24 horas.
 
 Em todos os comandos abaixo o Terraform roda em Docker. Defina o atalho uma vez por terminal, com o perfil da conta:
 
@@ -272,7 +307,6 @@ Bloqueio por ordem (um dia anterior é reingerido; os dias seguintes deixam de v
 ```
 make bronze DIA=2026-08-21     # reingestão: invalida os dias 21 e 22
 make gold DIA=2026-08-22       # bloqueia: "Silver de 2026-08-22 não está concluída"
-make silver DIA=2026-08-21     # bloqueia: "A bronze de 2026-08-21 não tem a avaliação de qualidade aprovada"
 make dia DIA=2026-08-22        # a bronze passa; a silver bloqueia: "Dia(s) anterior(es) sem silver concluída: 2026-08-21"
 make dia DIA=2026-08-21 && make dia DIA=2026-08-22     # refaz em ordem: volta ao mesmo resultado
 ```

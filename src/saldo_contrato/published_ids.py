@@ -1,4 +1,4 @@
-"""Unicidade global de id_transacao sem reler o histórico inteiro a cada dia.
+"""Unicidade global de id_transacao sem embaralhar o histórico inteiro a cada dia.
 
 A regra do contrato é global: um id_transacao não pode se repetir em nenhum dia. Conferir isso
 contra a silver obriga a ler e embaralhar todos os ids já publicados a cada execução, e essa
@@ -7,9 +7,10 @@ leitura cresce todo dia (cerca de 300 milhões de ids por dia em produção).
 Aqui os ids publicados ficam numa tabela só deles, ``silver.id_publicado``, dividida em baldes
 pelo próprio id (``bucket(N, id_transacao)``). Os ids do dia são gravados numa tabela de apoio
 com a mesma divisão (``silver.id_candidato``). Como as duas tabelas estão divididas do mesmo
-jeito, o Spark cruza balde com balde, sem embaralhar o histórico (storage-partitioned join): o
-único embaralhamento é o dos ids do dia, ao gravar a tabela de apoio. O resultado do cruzamento
-é pequeno: só os ids de hoje que já existiam.
+jeito, o Spark cruza balde com balde, sem embaralhar o histórico (storage-partitioned join): os
+ids já publicados são lidos, mas só os ids do dia são embaralhados (ao gravar a tabela de apoio
+e, depois, ao acrescentar os válidos à tabela de ids). O resultado do cruzamento é pequeno: só
+os ids de hoje que já existiam.
 
 Fonte: AWS Prescriptive Guidance, "Using Apache Iceberg on AWS", e AWS Big Data Blog, "How
 Ancestry optimizes a 100-billion-row Iceberg table" (storage-partitioned join).
@@ -59,13 +60,22 @@ def _cruzando_por_baldes(spark: SparkSession):
 
 
 
-def preparar(spark: SparkSession, baldes: int, silver: str, dia: date) -> None:
-    """Cria as duas tabelas, se ainda não existem. Na criação, carrega os ids que a silver já
-    tem de dias anteriores (uma vez só: daí em diante, cada execução publica os ids do seu dia).
+def preparar(spark: SparkSession, baldes: int, silver: str) -> None:
+    """Cria as duas tabelas, se ainda não existem, e carrega na tabela de ids todos os que a
+    silver já tem (uma vez só: daí em diante, cada execução publica os ids do seu dia).
+
+    Carrega a silver inteira, e não só os dias anteriores ao dia em processamento: o cruzamento
+    já olha só os dias anteriores, e publicar troca os ids do dia. Assim, se a primeira execução
+    depois de recriar a tabela for o reprocesso de um dia do meio, os dias posteriores a ele não
+    ficam de fora.
+
+    A carga é decidida pelo conteúdo, não pela existência da tabela: ela acontece enquanto a
+    tabela de ids não tiver nenhum commit de dado. Se o job cair entre criar a tabela e carregar
+    o histórico, a nova tentativa encontra a tabela criada e vazia e refaz a carga (que é um
+    commit só); decidir pela existência pularia a carga e deixaria passar ids repetidos.
 
     O número de baldes vale na criação; mudá-lo depois exige recriar as tabelas.
     """
-    nova = not spark.catalog.tableExists(PUBLICADOS)
     em_baldes = f"bucket({baldes}, id_transacao)"
     # Reprocessar um dia apaga os ids desse dia. O dia não é partição desta tabela: no modo padrão
     # do Iceberg (copy-on-write), o DELETE regravaria todo arquivo que tivesse algum id do dia, o
@@ -76,9 +86,9 @@ def preparar(spark: SparkSession, baldes: int, silver: str, dia: date) -> None:
         propriedades={"write.delete.mode": "merge-on-read"},
     )  # fmt: skip
     criar_tabela(spark, CANDIDATOS, _DDL, COLUNA_PARTICAO, particionamento=em_baldes)
-    if nova and spark.catalog.tableExists(silver):
-        anteriores = spark.table(silver).filter(F.col(COLUNA_PARTICAO) < F.lit(dia))
-        anteriores.select("id_transacao", COLUNA_PARTICAO).writeTo(PUBLICADOS).append()
+    sem_carga = spark.table(f"{PUBLICADOS}.snapshots").isEmpty()
+    if sem_carga and spark.catalog.tableExists(silver):
+        spark.table(silver).select("id_transacao", COLUNA_PARTICAO).writeTo(PUBLICADOS).append()
 
 
 def ja_publicados(spark: SparkSession, do_dia: DataFrame, dia: date) -> tuple[DataFrame, int]:
